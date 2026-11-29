@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" role="img" aria-labelledby="title desc">
+  <title id="title">Heartbeat visualization — logo</title>
+  <desc id="desc">A gold ECG line inside an orange square panel, framed by a broken dark-orange square ring and a gear segment.</desc>
+  <rect width="1024" height="1024" rx="224" fill="#3B4146"/>
+  <g>
+    <!-- broken outer square ring -->
+    <path d="M 535 208 H 208 V 816 H 816 V 525"
+          fill="none" stroke="#783215" stroke-width="50"
+          stroke-linecap="butt" stroke-linejoin="miter"/>
+    <!-- toothed gear segment: a slim L-band continuing the square ring.
+         Its line is thinner than the full ring (25px vs 50px), and the three
+         teeth only just clear the ring's outer edge, as in logo.svg. -->
+    <path d="M 574 233
+             L 574 208
+             L 585 208 L 595 172 L 645 172 L 655 208
+             L 675 208 L 685 172 L 735 172 L 745 208
+             L 766 208 L 799 190 L 834 225 L 816 258
+             L 816 285 L 852 295 L 852 345 L 816 355
+             L 816 385 L 852 395 L 852 445 L 816 455
+             L 816 485 L 791 485 L 791 233 Z"
+          fill="#BC5F28"/>
+    <!-- central square panel -->
+    <rect x="277" y="277" width="470" height="470" fill="#BC5F28"/>
+    <!-- ECG / heartbeat line -->
+    <path d="M 300 555 L 410 336 L 462 674 L 466 411
+             L 552 554 L 560 420 L 627 532 L 725 405"
+          fill="none" stroke="#DE9641" stroke-width="16"
+          stroke-linecap="butt" stroke-linejoin="miter"/>
+  </g>
+</svg>

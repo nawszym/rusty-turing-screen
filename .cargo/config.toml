@@ -1,0 +1,4 @@
+# Link the C runtime statically into rts_ffi.dll so a released build does not
+# depend on the VC++ 2015-2022 Redistributable being installed separately.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

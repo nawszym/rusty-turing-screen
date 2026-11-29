@@ -1,0 +1,14 @@
+[package]
+name = "rts-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "rts_ffi"
+crate-type = ["cdylib"]
+
+[dependencies]
+rts-core = { path = "../rts-core" }
+anyhow.workspace = true
+serde_json.workspace = true

@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "name": "Demo",
+  "background": "#000000",
+  "orientation": "portrait",
+  "brightness": 80,
+  "elements": [
+    {
+      "id": "titlebar", "type": "rect", "x": 0, "y": 0, "w": 320, "h": 60,
+      "z": 0, "visible": true, "locked": false,
+      "props": { "color": "#2A2A35" }
+    },
+    {
+      "id": "title", "type": "text", "x": 16, "y": 14, "w": 288, "h": 40,
+      "z": 1, "visible": true, "locked": false,
+      "props": { "text": "RUSTY TURING", "size": 28, "color": "#FFFFFF" }
+    },
+    {
+      "id": "subtitle", "type": "text", "x": 16, "y": 78, "w": 288, "h": 30,
+      "z": 1, "visible": true, "locked": false,
+      "props": { "text": "320 x 480  |  Rev A", "size": 16, "color": "#FFFFFF" }
+    },
+    {
+      "id": "bar", "type": "progress", "x": 16, "y": 120, "w": 288, "h": 24,
+      "z": 1, "visible": true, "locked": false,
+      "props": {
+        "value": 42, "min": 0, "max": 100,
+        "color": "#00D0FF", "background": "#2A2A35", "outline": true
+      }
+    },
+    {
+      "id": "gauge", "type": "radial", "x": 16, "y": 180, "w": 140, "h": 140,
+      "z": 1, "visible": true, "locked": false,
+      "props": {
+        "value": 68, "min": 0, "max": 100,
+        "start_angle": 120, "end_angle": 60,
+        "radius": 62, "bar_width": 8, "color": "#FFB000",
+        "center_text": "68%", "size": 24
+      }
+    },
+    {
+      "id": "graph", "type": "linegraph", "x": 16, "y": 340, "w": 288, "h": 100,
+      "z": 1, "visible": true, "locked": false,
+      "props": {
+        "values": [20, 35, 30, 55, 45, 70, 60, 85],
+        "min": 0, "max": 100, "color": "#00FF9C", "axis": true
+      }
+    }
+  ]
+}

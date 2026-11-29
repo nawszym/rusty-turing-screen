@@ -1,0 +1,72 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows10.0.26100.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.19041.0</TargetPlatformMinVersion>
+    <RootNamespace>RustyTuringScreen</RootNamespace>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\AppIcon.ico</ApplicationIcon>
+    <UseWinUI>true</UseWinUI>
+    <WindowsPackageType>None</WindowsPackageType>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <SelfContained>true</SelfContained>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <Version>1.0.0</Version>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Content Include="Localization\*.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="Assets\Logo.png;Assets\AppIcon.ico">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="Assets\Fonts\*">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="Assets\Themes\**\*.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.7.0" />
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.26100.4654" />
+    <!-- MPL-2.0 hardware sensors. Only used to override cpu.temp when running elevated. -->
+    <PackageReference Include="LibreHardwareMonitorLib" Version="0.9.6" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <RustFfiConfig Condition="'$(Configuration)' == 'Release'">release</RustFfiConfig>
+    <RustFfiConfig Condition="'$(RustFfiConfig)' == ''">debug</RustFfiConfig>
+    <RustFfiBuildArgs Condition="'$(RustFfiConfig)' == 'release'">--release</RustFfiBuildArgs>
+  </PropertyGroup>
+
+  <Target Name="BuildRustFfi" BeforeTargets="Build">
+    <Exec Command="cargo build -p rts-ffi $(RustFfiBuildArgs)" WorkingDirectory="$(MSBuildThisFileDirectory)..\.." />
+  </Target>
+
+  <!-- PreserveNewest can leave a stale DLL behind: always overwrite it. -->
+  <Target Name="CopyRustFfi" AfterTargets="Build">
+    <Copy SourceFiles="$(MSBuildThisFileDirectory)..\..\target\$(RustFfiConfig)\rts_ffi.dll"
+          DestinationFolder="$(OutDir)" SkipUnchangedFiles="false" />
+  </Target>
+
+  <Target Name="CopyRustFfiToPublish" AfterTargets="Publish">
+    <Copy SourceFiles="$(MSBuildThisFileDirectory)..\..\target\$(RustFfiConfig)\rts_ffi.dll"
+          DestinationFolder="$(PublishDir)" SkipUnchangedFiles="false" />
+  </Target>
+
+  <Target Name="CopyWinUIAssetsToPublish" AfterTargets="Publish">
+    <ItemGroup>
+      <_AppXbf Include="$(OutDir)**/*.xbf" />
+      <_AppPri Include="$(OutDir)RustyTuringScreen.pri" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_AppXbf)"
+          DestinationFiles="@(_AppXbf->'$(PublishDir)%(RecursiveDir)%(Filename)%(Extension)')"
+          SkipUnchangedFiles="false" />
+    <Copy SourceFiles="@(_AppPri)" DestinationFolder="$(PublishDir)" SkipUnchangedFiles="false" />
+  </Target>
+</Project>

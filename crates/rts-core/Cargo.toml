@@ -1,0 +1,16 @@
+[package]
+name = "rts-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+serialport.workspace = true
+image.workspace = true
+ab_glyph.workspace = true
+sysinfo.workspace = true
+adlx-lite.workspace = true
+chrono.workspace = true
+wmi.workspace = true

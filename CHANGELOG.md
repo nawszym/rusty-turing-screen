@@ -1,0 +1,51 @@
+# Changelog
+
+## 1.0.0 - initial release
+
+First release. Repository history starts at this commit.
+
+### Editor
+
+- 1:1 canvas for portrait (320x480) and landscape (480x320), ordered layers and
+  a right-side layers panel.
+- Text widget with an editable content field, `{time:hh:mm:ss}` and
+  `{date:yyyy-MM-dd}` formats, font, size, colour with alpha, alignment and
+  position controls.
+- Image widget with file selection, `stretch` and `keep proportions` modes, PNG
+  transparency, per-widget opacity, and editable pixel W/H fields and sliders.
+- Sensor chart with 20-point history, automatic Y range, axis and line colours
+  and widths, axis toggles and pixel W/H controls.
+- Blue outline resizes X and Y independently; red outline scales proportionally.
+  Widget-to-widget snapping draws red dashed guides at the matched edge/centre.
+- Preview grid, and Save / Save as for project JSON. Deploy writes a snapshot
+  without overwriting the opened project.
+
+### Assets and sensors
+
+- Font and image stores under `%APPDATA%\RustyTuring` with refresh buttons and
+  file watchers.
+- CPU temperature comes only from LibreHardwareMonitor (elevation required,
+  otherwise `N/A`); GPU from ADLX; CPU/RAM/disk/network from `sysinfo`.
+- The chart can bind to any numeric sensor.
+
+### Runtime and tray
+
+- Background runtime reads `currently_deployed/project.json`, pushes dirty
+  rectangles and skips identical frames.
+- Tray menu: open home/editor, pause/resume, refresh, active project, brightness
+  100/75/50/25/10/Off and quit with screen-off cleanup.
+- Windows autostart enabled by default; a one-time UAC consent installs the
+  elevated Task Scheduler task, later starts stay silent.
+
+### Tooling
+
+- `rts-cli detect | sensors | test-pattern | validate | preview | deploy`.
+- Rust tests and .NET build pass with no errors or warnings.
+- `dotnet publish -c Release` produces a self-contained ~235 MB folder with the
+  .NET 8 and Windows App SDK runtimes included; no VC++ Redistributable needed.
+- GPU usage now uses the busiest WDDM engine, matching Task Manager instead of
+  AMD's separate ADLX metric.
+- Editor renders are coalesced to one per frame and fonts are cached between
+  renders, removing lag while adding, moving and scaling widgets.
+- `text size` is directly editable; centring controls are available for images
+  and charts; documentation follows the Rusty Watch layout.

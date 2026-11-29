@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "name": "Example theme",
+  "author": "Rusty Turing Screen",
+  "background": "#000000",
+  "orientation": "landscape",
+  "brightness": 80,
+  "elements": [
+    {
+      "id": "sensor-time1",
+      "type": "text",
+      "x": 118,
+      "y": 122,
+      "w": 244,
+      "h": 75,
+      "z": 0,
+      "visible": true,
+      "locked": false,
+      "props": {
+        "align": "center",
+        "alpha": 255,
+        "auto_scale": false,
+        "color": "#FFFFFF",
+        "fit": "none",
+        "font": "",
+        "sensor": "time",
+        "size": 71,
+        "text": "{time}",
+        "valign": "center"
+      }
+    }
+  ]
+}

@@ -1,0 +1,164 @@
+<div align="center">
+
+<img src="logo/wizualizacja-256.png" alt="Rusty Turing Screen logo" width="150" />
+
+# Rusty Turing Screen
+
+**A native layout editor and tray runtime for the 3.5" Turing Smart Screen · 320 × 480 portrait · Rev A**
+
+Design projects on Windows 11 in a true **1:1 canvas**, arrange layers, attach fonts and images, bind live AMD sensors, and deploy the exact RGB565 frame to the panel - with the same frame continuing to update from `currently_deployed` in the background.
+
+[![Rust](https://img.shields.io/badge/Rust-workspace-DEA584?logo=rust&logoColor=white)](https://www.rust-lang.org/)
+[![C#](https://img.shields.io/badge/C%23-WinUI%203-9B4F96?logo=csharp&logoColor=white)](https://dotnet.microsoft.com/)
+[![Windows App SDK](https://img.shields.io/badge/Windows%20App%20SDK-2.7.0-0F6CBD?logo=windows&logoColor=white)](https://learn.microsoft.com/windows/apps/)
+[![Windows](https://img.shields.io/badge/Windows-11-0078D6?logo=windows&logoColor=white)](https://www.microsoft.com/windows)
+[![License](https://img.shields.io/badge/license-GPL--3.0--or--later-4B8BBE)](LICENSE)
+
+**[Technical deep-dive](docs/TECHNICAL.md)** · **[Project format](docs/FORMAT.md)** · **[Plan](PLAN.md)** · **[For AI agents](AGENTS.md)**
+
+![Rusty Turing Screen editor with sensor charts](screenshots/editor.png)
+
+![Rusty Turing Screen HOME screen](screenshots/home.png)
+
+</div>
+
+---
+
+## What Rusty Turing Screen is
+
+Rusty Turing Screen targets exactly one device: the official **3.5" Turing Smart Screen** - a 320 × 480 portrait display, USB `VID_1A86 / PID_5722`, serial `USB35INCHIPSV2`. The panel is detected by hardware identity, never by COM number or a localised friendly name.
+
+The application is a **native WinUI 3** program. The Windows UI is the only frontend; there is no Python, Tauri or web layer. All layout, rendering, sensor and protocol logic lives in a Rust workspace and reaches C# through a small C ABI bridge. This is an independent clean-room implementation; no code from `mathoudebine/turing-smart-screen-python` was copied.
+
+The panel is silent: it does not answer HELLO probes. The app speaks Rev A / `TURING_3_5` directly, streams bitmap data in 2560-byte chunks and pushes only dirty rectangles.
+
+## Highlights
+
+| | |
+|---|---|
+| **1:1 preview** | 320 × 480 portrait / 480 × 320 landscape canvas. The editor bitmap comes from the same renderer Deploy uses, with a frozen sensor snapshot so dragging never refreshes values or charts. |
+| **Layers** | Reorder, hide and remove layers. Hidden layers stay in `project.json` but disappear from the preview. |
+| **Frames & snapping** | Blue outline resizes X and Y independently; red outline scales proportionally. Snap to canvas and other widgets' edges and centres with red dashed guides. |
+| **Widgets** | Text with editable content and `{sensor.id}` / `{time:hh:mm:ss}` placeholders; image with PNG alpha and opacity; a universal sensor chart with configurable source. |
+| **Sensors** | AMD only: GPU via ADLX, CPU temperature via LibreHardwareMonitor, CPU/RAM/disk/network via `sysinfo`, GPU usage via WDDM to match Task Manager. |
+| **Assets** | Shared font and image stores in `%APPDATA%\RustyTuring`, with refresh buttons and file watchers. |
+| **Tray runtime** | Keeps the panel updated from `currently_deployed` on a 1/2/5 s tick, skips identical frames, handles brightness and exits cleanly with `ToBlack` + `ScreenOff`. |
+| **Autostart** | Enabled by default. One UAC consent installs an elevated Task Scheduler task; later logons start silently in the tray. |
+
+## Widget catalog
+
+Widgets are added from **+ Add widget** on the preview bar.
+
+- **Text** — a single line with font, size, colour + alpha, alignment, position and centring. Type `{cpu.temp}` or `{time:hh:mm:ss}` to bind live data.
+- **Image** — a picture from the shared `Images` store. `Keep proportions` letterboxes it; `Stretch` fills the frame. PNG alpha and per-widget opacity are honoured, with pixel W/H fields and centring.
+- **Chart** — a line chart of the last 20 readings from any numeric sensor. Percentage sensors use a fixed 0..100 Y scale; temperatures have a 100 floor; other metrics use a padded dynamic max. Axis and line colours, widths, W/H and centring are editable.
+- **Time / Date / CPU / GPU / Memory / Disk / Network / System** — text widgets pre-bound to a live sensor. The chart sensor picker uses the same friendly titles.
+
+## Asset libraries
+
+Application data lives in `%APPDATA%\RustyTuring`, so it survives updates and moving the executable.
+
+| Library | Contents |
+|---|---|
+| `Fonts` | TTF fonts. Noto Sans is bundled and seeded as the default. Drop in a TTF or use **Add font**; the catalog refreshes automatically. |
+| `Images` | PNG/JPEG graphics for the Image widget. Refreshed on demand or by the file watcher. |
+| `Localization` | EN/PL UI catalogs. Drop in another `<code>.json` and use Reload languages - no rebuild needed. |
+| `Projects` | Self-contained project folders with `project.json`. |
+| `currently_deployed` | The snapshot and manifest that are the only source for the panel. |
+
+Selecting an asset in the inspector references it by file name. Deploy copies the project files into `currently_deployed`; the opened project is never overwritten by Deploy.
+
+## Getting started
+
+### Requirements
+
+- Windows 11 (Windows 10 19041+ also works)
+- Rust (stable) and .NET 8 SDK to build
+- Windows App SDK 2.7.0 (restored by NuGet)
+- The published 1.0 release is self-contained: it includes the .NET 8 and Windows App SDK runtimes, and `rts_ffi.dll` links the C runtime statically - no separate VC++ Redistributable needed
+
+### Build and run
+
+PowerShell needs `dotnet` on `PATH` in this shell:
+
+```powershell
+cargo test --workspace
+
+$env:PATH = 'C:\Program Files\dotnet;' + $env:PATH
+dotnet build .\native\RustyTuringScreen\RustyTuringScreen.csproj
+.\native\RustyTuringScreen\bin\Debug\net8.0-windows10.0.26100.0\win-x64\RustyTuringScreen.exe
+```
+
+`dotnet build` first runs `cargo build -p rts-ffi` and copies `rts_ffi.dll` into the output directory; `SkipUnchangedFiles="false"` prevents a stale DLL from surviving. Both toolchains should report **0 errors / 0 warnings**.
+
+```powershell
+dotnet publish .\native\RustyTuringScreen\RustyTuringScreen.csproj -c Release -o publish
+```
+
+The published folder is about 235 MB and can be copied to another Windows machine as a folder, not a single-file executable. The app starts in the tray by default; `--window` opens the full UI.
+
+### Command line
+
+```powershell
+cargo run -p rts-cli -- detect
+cargo run -p rts-cli -- test-pattern
+cargo run -p rts-cli -- sensors
+cargo run -p rts-cli -- validate .\examples\demo\project.json
+cargo run -p rts-cli -- preview .\examples\demo\project.json .\native\RustyTuringScreen\Assets .\preview.png
+cargo run -p rts-cli -- deploy .\examples\demo\project.json .\native\RustyTuringScreen\Assets
+```
+
+## The edit → deploy → tray workflow
+
+1. **Create** a project on the Home page (portrait or landscape). It is stored under the projects root from App Settings, by default `%APPDATA%\RustyTuring\Projects`.
+2. **Add widgets** from the flyout and tune them in the inspector. Edits stay in memory; there is no autosave.
+3. **Save** writes `project.json`. **Deploy** writes a snapshot to `currently_deployed` without saving the opened project.
+4. **Tray runtime** reads that snapshot every tick, resolves live sensors, rotates landscape to native 320 × 480 and pushes only what changed. Opening the editor does not pause it.
+5. **Quit** from the tray clears the panel to black, turns the backlight off and releases the COM port.
+
+Windows session shutdown and `ProcessExit` use the same screen-off path, with a fast variant that skips the full black frame.
+
+## Verification
+
+1. `cargo test --workspace` - 62 core + 1 FFI tests, no warnings.
+2. `dotnet build .\native\RustyTuringScreen\RustyTuringScreen.csproj` - 0 errors, 0 warnings.
+3. `cargo run -p rts-cli -- sensors` - compare `cpu.usage` and `ram.used_pct` with Task Manager, and `gpu0.usage` with the busiest WDDM GPU engine.
+4. Use `test-pattern` on the physical COM3 panel before changing protocol code.
+5. Check affected screens in both English and Polish.
+
+## Repository layout
+
+```text
+crates/
+  rts-core/src/       device, protocol, renderer, project, sensors, runtime, geometry, assets
+  rts-cli/src/        detect | test-pattern | sensors | validate | preview | deploy
+  rts-ffi/src/        the C ABI bridge (rts_* + rts_free_string)
+native/RustyTuringScreen/
+  MainWindow.xaml(.cs), RustNative.cs, TrayIcon.cs, LhmSensorBridge.cs, AutostartManager.cs,
+  AppPaths.cs, AppSettingsStore.cs, Localization/, Assets/
+docs/
+  TECHNICAL.md        how the code actually works
+  FORMAT.md           project.json and deployment format
+logo/                 vector masters and generated icons
+screenshots/          Home and editor captures used in this README
+PLAN.md               goals and confirmed decisions
+AGENTS.md             rules for AI agents
+CHANGELOG.md          release history
+NOTICE.md             third-party licences
+LICENSE               GPL-3.0-or-later
+```
+
+`rts-core` has no UI dependency. C# contains no business logic: it calls `rts_*`, parses JSON and updates the UI. Each FFI call returns `{"ok":true,"data":…}` or `{"ok":false,"error":"…"}`, and the caller releases the string with `rts_free_string`.
+
+## Documentation
+
+- [Technical deep-dive](docs/TECHNICAL.md) - module-by-module explanation of the pipeline.
+- [Project format](docs/FORMAT.md) - `project.json`, widgets and deployment files.
+- [Plan](PLAN.md) - goals, scope and confirmed decisions.
+- [AI agent rules](AGENTS.md) - architecture, commands and hard-won workarounds.
+
+## License
+
+**GPL-3.0-or-later** - full text in [LICENSE](LICENSE).
+
+Bundled Noto Sans is licensed under [SIL OFL 1.1](native/RustyTuringScreen/Assets/Fonts/OFL-NotoSans.txt). LibreHardwareMonitorLib 0.9.6 is MPL-2.0; see [NOTICE.md](NOTICE.md).

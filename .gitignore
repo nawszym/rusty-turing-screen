@@ -1,0 +1,30 @@
+# Rust build output
+/target/
+**/*.rs.bk
+
+# .NET / WinUI build output
+**/bin/
+**/obj/
+*.user
+*.suo
+*.aps
+*.ilk
+*.pdb
+
+# Visual Studio / editor
+.vs/
+.vscode/
+Thumbs.db
+desktop.ini
+.DS_Store
+*.swp
+*.tmp
+*.bak
+
+# Runtime data and logs
+*.log
+FontCache/
+
+# Local debug captures (never commit)
+typowo.png
+wtf is happening here.png

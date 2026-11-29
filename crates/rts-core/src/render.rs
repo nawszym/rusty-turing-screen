@@ -1,0 +1,1061 @@
+//! 320x480 RGB565 renderer. The exact bytes produced here are both the
+//! editor preview (converted to BGRA) and the payload sent to the screen.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::{OnceLock, RwLock};
+use std::time::SystemTime;
+
+use ab_glyph::{point, Font, FontArc, Glyph, PxScale, ScaleFont};
+use chrono::{DateTime, Local};
+use serde_json::Value;
+
+use crate::project::{canvas_size, parse_hex_color, Project};
+use std::fs;
+use crate::protocol::rgb565;
+use crate::sensors::SensorSnapshot;
+use crate::{DISPLAY_HEIGHT, DISPLAY_WIDTH};
+
+/// Pixel buffer plus the exact frame handed to the transport.
+pub struct RenderResult {
+    pub rgb565: Vec<u16>,
+    /// BGRA8888 bytes for a WinUI `WriteableBitmap` preview.
+    pub bgra: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Minimum frame size that fits `text` rendered at `font_size`.
+/// Shared backend logic for the size slider's auto-expand behaviour.
+pub fn text_frame_size(
+    project_json: &str,
+    assets_dir: &str,
+    element_id: &str,
+    font_size: f32,
+) -> Result<(u32, u32), String> {
+    let project: Project = serde_json::from_str(project_json)
+        .map_err(|error| format!("invalid project JSON: {error}"))?;
+    let element = project.elements.iter()
+        .find(|item| item.id == element_id)
+        .ok_or_else(|| format!("no element with id '{element_id}'"))?;
+
+    let name = prop_str(&element.props, "font", "");
+    let path = font_path(assets_dir, &name);
+    let font = cached_font(&path)?;
+
+    let scale = PxScale::from(font_size.max(1.0));
+    let scaled = font.as_scaled(scale);
+    let text = prop_str(&element.props, "text", "");
+    let advance: f32 = text
+        .chars()
+        .map(|character| scaled.h_advance(font.glyph_id(character)))
+        .sum();
+    let height = scaled.ascent() - scaled.descent();
+    let (canvas_w, canvas_h) = canvas_size(&project.orientation);
+
+    Ok((
+        ((advance + 4.0).ceil() as u32).max(element.w).min(canvas_w),
+        ((height + 4.0).ceil() as u32).max(element.h).min(canvas_h),
+    ))
+}
+
+/// Converts a logical frame into the panel's native 320x480 RGB565 layout.
+///
+/// Portrait frames pass through unchanged. Landscape frames (480x320) are
+/// rotated so the top-left corner in the editor becomes the top-left corner
+/// of the panel when the enclosure is held in landscape (USB connector on the
+/// left): logical `(u, v)` maps to native `(v, 479 - u)`.
+pub fn rotate_to_native(frame: &RenderResult) -> Result<Vec<u16>, String> {
+    let width = frame.width as usize;
+    let height = frame.height as usize;
+    let native_width = DISPLAY_WIDTH as usize;
+    let native_height = DISPLAY_HEIGHT as usize;
+
+    if width == native_width && height == native_height {
+        return Ok(frame.rgb565.clone());
+    }
+    if width != native_height || height != native_width {
+        return Err(format!("unsupported logical frame size {width}x{height}"));
+    }
+
+    let mut native = vec![0u16; native_width * native_height];
+    for v in 0..height {
+        for u in 0..width {
+            let pixel = frame.rgb565[v * width + u];
+            let x = v;
+            let y = native_height - 1 - u;
+            native[y * native_width + x] = pixel;
+        }
+    }
+    Ok(native)
+}
+
+/// Renders a project and returns the exact framebuffer to send over COM.
+pub fn render_native(project_json: &str, assets_dir: &str) -> Result<Vec<u16>, String> {
+    rotate_to_native(&render_project(project_json, assets_dir)?)
+}
+
+pub struct Framebuffer {
+    width: usize,
+    height: usize,
+    pixels: Vec<u16>,
+}
+
+impl Framebuffer {
+    pub fn new(background: u16, width: u32, height: u32) -> Self {
+        Self {
+            width: width as usize,
+            height: height as usize,
+            pixels: vec![background; width as usize * height as usize],
+        }
+    }
+
+    pub fn set(&mut self, x: i32, y: i32, color: u16) {
+        if x < 0 || y < 0 || x >= self.width as i32 || y >= self.height as i32 {
+            return;
+        }
+        self.pixels[y as usize * self.width + x as usize] = color;
+    }
+
+    pub fn get(&self, x: usize, y: usize) -> u16 {
+        self.pixels[y * self.width + x]
+    }
+
+    /// Alpha-blends a foreground colour into the existing pixel.
+    pub fn blend(&mut self, x: i32, y: i32, color: u16, coverage: f32) {
+        if x < 0 || y < 0 || x >= self.width as i32 || y >= self.height as i32 {
+            return;
+        }
+        let coverage = coverage.clamp(0.0, 1.0);
+        if coverage <= 0.0 {
+            return;
+        }
+        let index = y as usize * self.width + x as usize;
+        let old = self.pixels[index];
+        let mix = |shift: u16, mask: u16| -> u16 {
+            let a = ((old >> shift) & mask) as f32;
+            let b = ((color >> shift) & mask) as f32;
+            (a + (b - a) * coverage).round() as u16
+        };
+        self.pixels[index] = (mix(11, 31) << 11) | (mix(5, 63) << 5) | mix(0, 31);
+    }
+
+    pub fn fill_rect(&mut self, x: i32, y: i32, w: u32, h: u32, color: u16) {
+        for py in y..y + h as i32 {
+            for px in x..x + w as i32 {
+                self.set(px, py, color);
+            }
+        }
+    }
+
+    pub fn outline_rect(&mut self, x: i32, y: i32, w: u32, h: u32, color: u16) {
+        if w == 0 || h == 0 { return; }
+        for px in x..x + w as i32 { self.set(px, y, color); self.set(px, y + h as i32 - 1, color); }
+        for py in y..y + h as i32 { self.set(x, py, color); self.set(x + w as i32 - 1, py, color); }
+    }
+
+    pub fn line(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, color: u16) {
+        let mut x = x0;
+        let mut y = y0;
+        let dx = (x1 - x0).abs();
+        let dy = -(y1 - y0).abs();
+        let sx = if x0 < x1 { 1 } else { -1 };
+        let sy = if y0 < y1 { 1 } else { -1 };
+        let mut error = dx + dy;
+        loop {
+            self.set(x, y, color);
+            if x == x1 && y == y1 { break; }
+            let twice = 2 * error;
+            if twice >= dy { error += dy; x += sx; }
+            if twice <= dx { error += dx; y += sy; }
+        }
+    }
+
+    /// A line with a thickness in pixels. Each Bresenham point is filled as a
+    /// disc, so the width does not depend on the size of the chart container.
+    pub fn thick_line(
+        &mut self, x0: i32, y0: i32, x1: i32, y1: i32, color: u16, width: u32,
+    ) {
+        self.thick_line_coverage(x0, y0, x1, y1, color, width, 1.0);
+    }
+
+    /// Same as `thick_line`, but blends each pixel with the current framebuffer
+    /// content. Used when a chart colour has partial alpha.
+    pub fn thick_line_coverage(
+        &mut self, x0: i32, y0: i32, x1: i32, y1: i32, color: u16, width: u32,
+        coverage: f32,
+    ) {
+        let radius = ((width.max(1) - 1) / 2) as i32;
+        let mut x = x0;
+        let mut y = y0;
+        let dx = (x1 - x0).abs();
+        let dy = -(y1 - y0).abs();
+        let sx = if x0 < x1 { 1 } else { -1 };
+        let sy = if y0 < y1 { 1 } else { -1 };
+        let mut error = dx + dy;
+        loop {
+            for offset_y in -radius..=radius {
+                for offset_x in -radius..=radius {
+                    if offset_x * offset_x + offset_y * offset_y <= radius * radius {
+                        self.blend(x + offset_x, y + offset_y, color, coverage);
+                    }
+                }
+            }
+            if x == x1 && y == y1 { break; }
+            let twice = 2 * error;
+            if twice >= dy { error += dy; x += sx; }
+            if twice <= dx { error += dx; y += sy; }
+        }
+    }
+
+    pub fn disc(&mut self, cx: i32, cy: i32, radius: i32, color: u16) {
+        for y in -radius..=radius {
+            for x in -radius..=radius {
+                if x * x + y * y <= radius * radius {
+                    self.set(cx + x, cy + y, color);
+                }
+            }
+        }
+    }
+
+    /// Draws UTF-8 text with its baseline at `(x, y)`.
+    pub fn text(&mut self, font: &FontArc, text: &str, x: i32, y: i32, size: f32, color: u16) {
+        let scale = PxScale::from(size.max(1.0));
+        let scaled = font.as_scaled(scale);
+        let mut pen_x = x as f32;
+        let baseline = y as f32 + scaled.ascent();
+        let mut previous = None;
+
+        for ch in text.chars() {
+            let id = font.glyph_id(ch);
+            if let Some(previous_id) = previous {
+                pen_x += scaled.kern(previous_id, id);
+            }
+            let glyph = Glyph {
+                id,
+                scale,
+                position: point(pen_x, baseline),
+            };
+            if let Some(outlined) = font.outline_glyph(glyph) {
+                // draw() yields coordinates relative to px_bounds(), so offset
+                // them into the framebuffer's coordinate space.
+                let origin = outlined.px_bounds().min;
+                outlined.draw(|gx, gy, coverage| {
+                    self.blend(
+                        origin.x as i32 + gx as i32,
+                        origin.y as i32 + gy as i32,
+                        color,
+                        coverage,
+                    );
+                });
+            }
+            pen_x += scaled.h_advance(id);
+            previous = Some(id);
+        }
+    }
+
+    pub fn to_bgra(&self) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(self.pixels.len() * 4);
+        for &pixel in &self.pixels {
+            let red = (((pixel >> 11) & 31) * 255 / 31) as u8;
+            let green = (((pixel >> 5) & 63) * 255 / 63) as u8;
+            let blue = ((pixel & 31) * 255 / 31) as u8;
+            bytes.extend_from_slice(&[blue, green, red, 255]);
+        }
+        bytes
+    }
+}
+
+fn prop_str(props: &Value, key: &str, default: &str) -> String {
+    props.get(key).and_then(Value::as_str).unwrap_or(default).to_owned()
+}
+
+fn prop_u32(props: &Value, key: &str, default: u32) -> u32 {
+    props.get(key).and_then(Value::as_u64).unwrap_or(default as u64) as u32
+}
+
+fn prop_f32(props: &Value, key: &str, default: f32) -> f32 {
+    props.get(key).and_then(Value::as_f64).unwrap_or(default as f64) as f32
+}
+
+fn prop_color(props: &Value, key: &str, default: &str) -> u16 {
+    let text = prop_str(props, key, default);
+    let (r, g, b) = parse_hex_color(&text).unwrap_or((0, 0, 0));
+    rgb565(r, g, b)
+}
+
+fn font_path(assets_dir: &str, name: &str) -> std::path::PathBuf {
+    if name.is_empty() {
+        Path::new(assets_dir).join("Fonts").join("NotoSans-Regular.ttf")
+    } else {
+        Path::new(assets_dir).join("Fonts").join(name)
+    }
+}
+
+/// TTF parsing is expensive and the editor re-renders on every gesture. Cache
+/// parsed fonts by path and modification time, so dropping a new font in the
+/// store still takes effect immediately.
+static FONT_CACHE: OnceLock<RwLock<HashMap<String, (SystemTime, FontArc)>>> = OnceLock::new();
+
+fn cached_font(path: &Path) -> Result<FontArc, String> {
+    let key = path.to_string_lossy().into_owned();
+    let modified = fs::metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .map_err(|error| format!("cannot stat font {}: {error}", path.display()))?;
+    let cache = FONT_CACHE.get_or_init(|| RwLock::new(HashMap::new()));
+    if let Some((stored, font)) = cache.read().unwrap().get(&key) {
+        if *stored == modified {
+            return Ok(font.clone());
+        }
+    }
+    let bytes = fs::read(path)
+        .map_err(|error| format!("cannot load font {}: {error}", path.display()))?;
+    let font = FontArc::try_from_vec(bytes)
+        .map_err(|error| format!("invalid TTF {}: {error}", path.display()))?;
+    cache.write().unwrap().insert(key, (modified, font.clone()));
+    Ok(font)
+}
+
+/// Number of most recent readings a chart draws. The sensor hub keeps a
+/// longer FIFO, so changing this does not affect other widgets.
+pub const CHART_POINTS: usize = 20;
+
+/// X position for a sample inside a `CHART_POINTS`-slot viewport. Fewer
+/// samples are right-aligned, so the newest reading always touches the right
+/// edge and the horizontal step stays constant.
+fn chart_x(index: usize, count: usize, width: u32) -> i32 {
+    let slots = (CHART_POINTS - 1) as f32;
+    let offset = CHART_POINTS.saturating_sub(count) as f32;
+    ((offset + index as f32) / slots * width.saturating_sub(1) as f32).round() as i32
+}
+
+/// Upper bound for the Y axis. Percent-like sensors use 100, temperatures get
+/// a padded range around the peak, and other sensors get a padded dynamic max.
+/// An explicit `max` property always wins.
+fn chart_y_max(id: &str, values: &[f32], explicit: Option<f32>, min: f32) -> f32 {
+    if let Some(max) = explicit.filter(|value| *value > min) {
+        return max;
+    }
+    let lower = id.to_ascii_lowercase();
+    if lower.contains("pct") || lower.contains("usage") || lower.contains("percent") {
+        return 100.0;
+    }
+    let peak = values.iter().copied().fold(min, f32::max).max(min + 1.0);
+    if lower.contains("temp") || lower.contains("hotspot") {
+        // A fixed floor of 100 keeps ordinary 30-60 C readings in the lower
+        // half of the chart instead of pinning them to the top.
+        return ((peak / 10.0).ceil() * 10.0 + 10.0).max(100.0);
+    }
+    let span = (peak - min).max(1.0);
+    min + (span * 1.25 / 10.0).ceil() * 10.0
+}
+
+/// Image placement inside the element frame. `stretch` fills the frame;
+/// `contain` keeps the aspect ratio and centers the image (letterboxing).
+fn image_rect(img_w: u32, img_h: u32, w: u32, h: u32, fit: &str) -> (i32, i32, u32, u32) {
+    let frame_w = w.max(1);
+    let frame_h = h.max(1);
+    if fit.eq_ignore_ascii_case("stretch") {
+        return (0, 0, frame_w, frame_h);
+    }
+    let source_w = img_w.max(1) as f32;
+    let source_h = img_h.max(1) as f32;
+    let scale = (frame_w as f32 / source_w).min(frame_h as f32 / source_h);
+    let draw_w = ((source_w * scale).floor() as u32).max(1);
+    let draw_h = ((source_h * scale).floor() as u32).max(1);
+    (
+        ((frame_w - draw_w) / 2) as i32,
+        ((frame_h - draw_h) / 2) as i32,
+        draw_w,
+        draw_h,
+    )
+}
+
+/// Replaces `{sensor.id}` placeholders with formatted live readings.
+/// Maps the short tokens people type in the editor to chrono's strftime
+/// directives. Explicit `%` directives are left untouched.
+fn expand_datetime_spec(spec: &str) -> String {
+    spec.replace("yyyy", "%Y")
+        .replace("YYYY", "%Y")
+        .replace("hh", "%H")
+        .replace("HH", "%H")
+        .replace("mm", "%M")
+        .replace("MM", "%m")
+        .replace("ss", "%S")
+        .replace("SS", "%S")
+        .replace("dd", "%d")
+        .replace("DD", "%d")
+}
+
+/// Replaces `{time:...}` and `{date:...}` with the current local time/date
+/// formatted by the supplied pattern, e.g. `{time:hh:mm:ss}`. Unknown
+/// placeholders are passed through unchanged.
+fn resolve_datetime_placeholders(text: &str, now: &DateTime<Local>) -> String {
+    let mut result = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find('{') {
+        let (before, after_brace) = rest.split_at(start);
+        result.push_str(before);
+        let after = &after_brace[1..];
+        if let Some(end) = after.find('}') {
+            let inner = &after[..end];
+            if let Some((id, spec)) = inner.split_once(':') {
+                if id == "time" || id == "date" {
+                    let pattern = expand_datetime_spec(spec);
+                    if pattern.contains('%') {
+                        result.push_str(&now.format(&pattern).to_string());
+                        rest = &after[end + 1..];
+                        continue;
+                    }
+                }
+            }
+        }
+        result.push('{');
+        rest = after;
+    }
+    result.push_str(rest);
+    result
+}
+
+pub fn resolve_text(text: &str, snapshot: Option<&SensorSnapshot>) -> String {
+    // Time/date formats resolve even without a sensor snapshot, so the plain
+    // renderer and the editor preview agree.
+    let mut result = resolve_datetime_placeholders(text, &Local::now());
+    let Some(snapshot) = snapshot else {
+        return result;
+    };
+    for (id, value) in &snapshot.values {
+        result = result.replace(&format!("{{{id}}}"), &value.display);
+    }
+    result
+}
+
+fn bound_value(props: &Value, key: &str, default: f32, snapshot: Option<&SensorSnapshot>) -> f32 {
+    if let Some(id) = props.get("bind").and_then(Value::as_str) {
+        if let Some(snapshot) = snapshot {
+            if let Some(value) = snapshot.numeric(id) {
+                return value as f32;
+            }
+        }
+    }
+    prop_f32(props, key, default)
+}
+
+/// Renders a project JSON document. `assets_dir` contains `Fonts/` and `Images/`.
+pub fn render_project(project_json: &str, assets_dir: &str) -> Result<RenderResult, String> {
+    render_project_with_sensors(project_json, assets_dir, None)
+}
+
+/// Same as `render_project`, resolving text and numeric bindings from live data.
+pub fn render_project_with_sensors(
+    project_json: &str,
+    assets_dir: &str,
+    snapshot: Option<&SensorSnapshot>,
+) -> Result<RenderResult, String> {
+    let project: Project = serde_json::from_str(project_json)
+        .map_err(|error| format!("invalid project JSON: {error}"))?;
+
+    let background = parse_hex_color(&project.background)
+        .map(|(r, g, b)| rgb565(r, g, b))
+        .unwrap_or_else(|| rgb565(255, 255, 255));
+    // Logical canvas dimensions follow the editor's orientation. The native
+    // framebuffer rotation is applied later, only in the deploy path.
+    let (width, height) = canvas_size(&project.orientation);
+    let mut frame = Framebuffer::new(background, width, height);
+
+    let mut fonts: HashMap<String, FontArc> = HashMap::new();
+    for element in project.ordered_elements() {
+        let (x, y, w, h) = (element.x, element.y, element.w, element.h);
+        match element.kind.as_str() {
+            "rect" => {
+                let color = prop_color(&element.props, "color", "#000000");
+                frame.fill_rect(x, y, w, h, color);
+                if element.props.get("outline").and_then(Value::as_bool).unwrap_or(false) {
+                    frame.outline_rect(x, y, w, h, color);
+                }
+            }
+            "line" => {
+                let color = prop_color(&element.props, "color", "#000000");
+                frame.line(x, y, x + w as i32, y + h as i32, color);
+            }
+            "image" => {
+                let name = prop_str(&element.props, "path", "");
+                if !name.is_empty() {
+                    let path = Path::new(assets_dir).join("Images").join(name);
+                    if let Ok(image) = image::open(&path) {
+                        let fit = prop_str(&element.props, "fit", "contain");
+                        let widget_alpha = prop_u32(&element.props, "alpha", 255).min(255);
+                        let (ox, oy, iw, ih) = image_rect(
+                            image.width(), image.height(), w, h, &fit,
+                        );
+                        let resized = image.resize_exact(
+                            iw, ih, image::imageops::FilterType::Triangle,
+                        ).to_rgba8();
+                        for (px, py, pixel) in resized.enumerate_pixels() {
+                            // The PNG's own alpha and the widget opacity both
+                            // apply. Zero coverage leaves lower layers intact.
+                            let coverage = (pixel[3] as f32 / 255.0)
+                                * (widget_alpha as f32 / 255.0);
+                            if coverage <= 0.0 { continue; }
+                            let target_x = x + ox + px as i32;
+                            let target_y = y + oy + py as i32;
+                            let color = rgb565(pixel[0], pixel[1], pixel[2]);
+                            if coverage >= 0.999 {
+                                frame.set(target_x, target_y, color);
+                            } else {
+                                frame.blend(target_x, target_y, color, coverage);
+                            }
+                        }
+                    }
+                }
+            }
+            "text" => {
+                let name = prop_str(&element.props, "font", "");
+                let path = font_path(assets_dir, &name);
+                let font = if let Some(font) = fonts.get(&name) {
+                    font
+                } else {
+                    let font = cached_font(&path)?;
+                    fonts.entry(name.clone()).or_insert(font)
+                };
+                let color = prop_color(&element.props, "color", "#000000");
+                let size = prop_f32(&element.props, "size", 20.0);
+                let text = resolve_text(&prop_str(&element.props, "text", ""), snapshot);
+
+                // Match the WinUI preview: text is aligned inside the frame.
+                let scale = PxScale::from(size.max(1.0));
+                let scaled = font.as_scaled(scale);
+                let advance: f32 = text
+                    .chars()
+                    .map(|character| scaled.h_advance(font.glyph_id(character)))
+                    .sum();
+                let draw_x = match prop_str(&element.props, "align", "left").as_str() {
+                    "center" => x + ((w as f32 - advance) / 2.0).round() as i32,
+                    "right" => x + (w as f32 - advance).round() as i32,
+                    _ => x,
+                };
+                let ascent = scaled.ascent();
+                let descent = scaled.descent();
+                let line_height = ascent - descent;
+                // Framebuffer::text() adds `ascent` to reach the baseline, so
+                // this value is the TOP of the line box, not the baseline.
+                let draw_y = match prop_str(&element.props, "valign", "top").as_str() {
+                    "center" => y + ((h as f32 - line_height) / 2.0).round() as i32,
+                    "bottom" => y + h as i32 - line_height.round() as i32,
+                    _ => y,
+                };
+                frame.text(font, &text, draw_x, draw_y, size, color);
+            }
+            "progress" => {
+                let color = prop_color(&element.props, "color", "#000000");
+                let background_color = prop_color(&element.props, "background", "#FFFFFF");
+                frame.fill_rect(x, y, w, h, background_color);
+                let min = prop_f32(&element.props, "min", 0.0);
+                let max = prop_f32(&element.props, "max", 100.0);
+                let value = bound_value(&element.props, "value", 0.0, snapshot);
+                let fraction = if max > min { ((value - min) / (max - min)).clamp(0.0, 1.0) } else { 0.0 };
+                if element.props.get("vertical").and_then(Value::as_bool).unwrap_or(false) {
+                    let filled = (h as f32 * fraction).round() as u32;
+                    frame.fill_rect(x, y + h as i32 - filled as i32, w, filled, color);
+                } else {
+                    let filled = (w as f32 * fraction).round() as u32;
+                    frame.fill_rect(x, y, filled, h, color);
+                }
+                if element.props.get("outline").and_then(Value::as_bool).unwrap_or(false) {
+                    frame.outline_rect(x, y, w, h, color);
+                }
+            }
+            "radial" => {
+                let color = prop_color(&element.props, "color", "#000000");
+                let radius = prop_u32(&element.props, "radius", h.min(w) / 2).max(1) as i32;
+                let thickness = prop_u32(&element.props, "bar_width", 6).max(1) as i32;
+                let start = prop_f32(&element.props, "start_angle", 120.0);
+                let end = prop_f32(&element.props, "end_angle", 60.0);
+                let min = prop_f32(&element.props, "min", 0.0);
+                let max = prop_f32(&element.props, "max", 100.0);
+                let value = bound_value(&element.props, "value", 0.0, snapshot);
+                let fraction = if max > min { ((value - min) / (max - min)).clamp(0.0, 1.0) } else { 0.0 };
+                let sweep = if end >= start { end - start } else { end + 360.0 - start };
+                let center_x = x + w as i32 / 2;
+                let center_y = y + h as i32 / 2;
+                let ring = radius - thickness / 2;
+                let mut angle = start;
+                while angle <= start + sweep * fraction {
+                    let radians = angle.to_radians();
+                    let px = center_x + (radians.cos() * ring as f32).round() as i32;
+                    let py = center_y + (radians.sin() * ring as f32).round() as i32;
+                    frame.disc(px, py, thickness / 2, color);
+                    angle += 1.0;
+                }
+                let center_text = resolve_text(&prop_str(&element.props, "center_text", ""), snapshot);
+                if !center_text.is_empty() {
+                    let name = prop_str(&element.props, "font", "");
+                    let path = font_path(assets_dir, &name);
+                    let font = cached_font(&path)?;
+                    let size = prop_f32(&element.props, "size", 16.0);
+                    frame.text(&font, &center_text, center_x - w as i32 / 4, center_y, size, color);
+                }
+            }
+            "linegraph" => {
+                let legacy_color = prop_str(&element.props, "color", "#00FF9C");
+                let line_color = prop_color(&element.props, "lineColor", &legacy_color);
+                let axis_color = prop_color(&element.props, "axisColor", &legacy_color);
+                let line_alpha = prop_u32(&element.props, "lineAlpha", 255).min(255) as f32 / 255.0;
+                let axis_alpha = prop_u32(&element.props, "axisAlpha", 255).min(255) as f32 / 255.0;
+                let min = prop_f32(&element.props, "min", 0.0);
+                let explicit_max = element.props.get("max").and_then(Value::as_f64)
+                    .map(|value| value as f32);
+                let sensor_id = element.props.get("bind").and_then(Value::as_str).unwrap_or("");
+                let mut values: Vec<f32> = match (sensor_id.is_empty(), snapshot) {
+                    (false, Some(snapshot)) if snapshot.numeric(sensor_id).is_some() =>
+                        snapshot.history(sensor_id).into_iter().map(|value| value as f32).collect(),
+                    _ => element.props.get("values")
+                        .and_then(Value::as_array)
+                        .map(|items| items.iter().filter_map(Value::as_f64)
+                            .map(|value| value as f32).collect())
+                        .unwrap_or_default(),
+                };
+                if values.len() > CHART_POINTS {
+                    let skip = values.len() - CHART_POINTS;
+                    values.drain(..skip);
+                }
+                let max = chart_y_max(sensor_id, &values, explicit_max, min);
+                let line_width = prop_u32(&element.props, "lineWidth", 2).max(1);
+                let axis_width = prop_u32(&element.props, "axisWidth", 1).max(1);
+                let scale = |value: f32| -> i32 {
+                    let clamped = value.clamp(min, max);
+                    y + h as i32
+                        - ((clamped - min) / (max - min).max(0.001) * h as f32).round() as i32
+                };
+                if values.len() > 1 {
+                    for index in 1..values.len() {
+                        frame.thick_line_coverage(
+                            x + chart_x(index - 1, values.len(), w),
+                            scale(values[index - 1]),
+                            x + chart_x(index, values.len(), w),
+                            scale(values[index]),
+                            line_color,
+                            line_width,
+                            line_alpha,
+                        );
+                    }
+                }
+                if element.props.get("showXAxis").and_then(Value::as_bool).unwrap_or(true) {
+                    frame.thick_line_coverage(
+                        x, y + h as i32 - 1, x + w as i32 - 1, y + h as i32 - 1,
+                        axis_color, axis_width, axis_alpha,
+                    );
+                }
+                if element.props.get("showYAxis").and_then(Value::as_bool).unwrap_or(true) {
+                    frame.thick_line_coverage(
+                        x, y, x, y + h as i32 - 1, axis_color, axis_width, axis_alpha,
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let bgra = frame.to_bgra();
+    Ok(RenderResult {
+        rgb565: frame.pixels,
+        bgra,
+        width,
+        height,
+    })
+}
+
+/// Renders one element into a transparent 320x480 PNG so the editor can move
+/// the real widget artwork on the canvas while dragging.
+pub fn render_element_png(
+    project_json: &str,
+    assets_dir: &str,
+    element_id: &str,
+    output: &Path,
+) -> Result<(), String> {
+    let mut project: Project = serde_json::from_str(project_json)
+        .map_err(|error| format!("invalid project JSON: {error}"))?;
+    project.elements.retain(|element| element.id == element_id);
+    if project.elements.is_empty() {
+        return Err(format!("no element with id '{element_id}'"));
+    }
+
+    // Magenta is used as a chroma key: exact magenta pixels become transparent.
+    project.background = "#FF00FF".to_owned();
+    let isolated = serde_json::to_string(&project)
+        .map_err(|error| format!("cannot serialize isolated element: {error}"))?;
+    let result = render_project(&isolated, assets_dir)?;
+
+    let mut rgba = Vec::with_capacity(result.rgb565.len() * 4);
+    for pixel in result.rgb565 {
+        let red = ((pixel >> 11) & 31) * 255 / 31;
+        let green = ((pixel >> 5) & 63) * 255 / 63;
+        let blue = (pixel & 31) * 255 / 31;
+        if red == 255 && green == 0 && blue == 255 {
+            rgba.extend_from_slice(&[0, 0, 0, 0]);
+        } else {
+            rgba.extend_from_slice(&[red as u8, green as u8, blue as u8, 255]);
+        }
+    }
+
+    let buffer = image::ImageBuffer::<image::Rgba<u8>, Vec<u8>>::from_raw(
+        result.width, result.height, rgba,
+    )
+    .ok_or_else(|| "cannot build element image".to_owned())?;
+    buffer.save(output).map_err(|error| format!("cannot save {}: {error}", output.display()))
+}
+
+/// Renders a project and writes a 320x480 PNG preview to `output`.
+pub fn render_project_png(project_json: &str, assets_dir: &str, output: &Path) -> Result<(), String> {
+    render_project_png_with_sensors(project_json, assets_dir, output, None)
+}
+
+/// PNG preview with optional live sensor bindings.
+pub fn render_project_png_with_sensors(
+    project_json: &str,
+    assets_dir: &str,
+    output: &Path,
+    snapshot: Option<&SensorSnapshot>,
+) -> Result<(), String> {
+    let result = render_project_with_sensors(project_json, assets_dir, snapshot)?;
+    let mut rgba = Vec::with_capacity(result.bgra.len());
+    for pixel in result.bgra.chunks_exact(4) {
+        rgba.extend_from_slice(&[pixel[2], pixel[1], pixel[0], pixel[3]]);
+    }
+    let buffer = image::ImageBuffer::<image::Rgba<u8>, Vec<u8>>::from_raw(
+        result.width, result.height, rgba,
+    )
+    .ok_or_else(|| "cannot build preview image".to_owned())?;
+    buffer.save(output).map_err(|error| format!("cannot save {}: {error}", output.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sensors::{SensorSnapshot, SensorValue};
+
+    #[test]
+    fn image_stretch_fills_the_frame() {
+        assert_eq!(image_rect(100, 50, 40, 40, "stretch"), (0, 0, 40, 40));
+    }
+
+    #[test]
+    fn image_contain_keeps_aspect_ratio_and_centers() {
+        assert_eq!(image_rect(200, 100, 100, 100, "contain"), (0, 25, 100, 50));
+        assert_eq!(image_rect(50, 100, 100, 100, "contain"), (25, 0, 50, 100));
+    }
+
+    fn bundled_fonts_dir() -> String {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../native/RustyTuringScreen/Assets")
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    #[test]
+    fn landscape_project_renders_logical_480x320() {
+        let json = r##"{
+            "schema_version": 1, "name": "Landscape", "author": "",
+            "background": "#FFFFFF", "orientation": "landscape",
+            "brightness": 80, "elements": []
+        }"##;
+        let result = render_project(json, &bundled_fonts_dir()).unwrap();
+        assert_eq!((result.width, result.height), (480, 320));
+        assert_eq!(result.rgb565.len(), 480 * 320);
+        assert_eq!(rotate_to_native(&result).unwrap().len(), 320 * 480);
+    }
+
+    #[test]
+    fn landscape_rect_maps_into_rotated_native_frame() {
+        let json = r##"{
+            "schema_version": 1, "name": "Rotated", "author": "",
+            "background": "#FFFFFF", "orientation": "landscape",
+            "brightness": 80,
+            "elements": [
+                { "id": "r", "type": "rect", "x": 10, "y": 20, "w": 30, "h": 40,
+                  "z": 0, "visible": true, "locked": false,
+                  "props": { "color": "#000000" } }
+            ]
+        }"##;
+        let result = render_project(json, &bundled_fonts_dir()).unwrap();
+        assert_eq!((result.width, result.height), (480, 320));
+
+        let native = rotate_to_native(&result).unwrap();
+        assert_eq!(native.len(), 320 * 480);
+
+        // Logical (u,v) -> native (x=v, y=479-u).
+        // Rect x=10..39, y=20..59 maps to native x=20..59, y=440..469.
+        assert_eq!(native[450 * 320 + 25], 0x0000); // inside rotated rect
+        assert_eq!(native[450 * 320 + 65], 0xFFFF); // outside, still white
+        assert_eq!(native[430 * 320 + 25], 0xFFFF); // above the rect
+    }
+
+    #[test]
+    fn outside_canvas_is_clipped() {
+        let json = r##"{
+            "schema_version": 1, "name": "Clipped", "author": "",
+            "background": "#FFFFFF", "orientation": "portrait",
+            "brightness": 80,
+            "elements": [
+                { "id": "r", "type": "rect", "x": -10, "y": -10, "w": 50, "h": 50,
+                  "z": 0, "visible": true, "locked": false,
+                  "props": { "color": "#000000" } }
+            ]
+        }"##;
+        let result = render_project(json, &bundled_fonts_dir()).unwrap();
+        assert_eq!(result.rgb565.len(), 320 * 480);
+        assert_eq!(result.rgb565[10 * 320 + 10], 0x0000); // visible part
+        assert_eq!(result.rgb565[100 * 320 + 100], 0xFFFF); // outside, untouched
+    }
+
+    #[test]
+    fn resolves_sensor_placeholders() {
+        let mut snapshot = SensorSnapshot::default();
+        snapshot.values.insert(
+            "cpu.usage".to_owned(),
+            SensorValue::new("cpu.usage", Some(42.0), "42%".to_owned()),
+        );
+        assert_eq!(
+            resolve_text("CPU {cpu.usage} now", Some(&snapshot)),
+            "CPU 42% now"
+        );
+        assert_eq!(resolve_text("CPU {cpu.usage}", None), "CPU {cpu.usage}");
+    }
+
+    #[test]
+    fn chart_scales_every_sensor_kind_into_the_viewport() {
+        // id, value, expected row of the newest sample in a 100 px tall chart
+        let cases: &[(&str, f64, i32)] = &[
+            ("cpu.usage", 54.0, 46),
+            ("gpu0.usage", 54.0, 46),
+            ("ram.used_pct", 54.0, 46),
+            ("gpu0.vram_pct", 54.0, 46),
+            ("cpu.temp", 54.0, 46),
+            ("gpu0.temp", 54.0, 46),
+            ("gpu0.hotspot", 54.0, 46),
+            ("gpu0.clock", 2000.0, 20),
+            ("gpu0.power", 1000.0, 20),
+            ("gpu0.fan_rpm", 1000.0, 20),
+            ("net.down_bps", 1000.0, 20),
+            ("net.down_bytes", 1000.0, 20),
+            ("uptime", 1000.0, 20),
+        ];
+        for (id, value, expected_row) in cases {
+            let values = vec![*value; 20];
+            let mut snapshot = SensorSnapshot::default();
+            snapshot.values.insert((*id).to_owned(), SensorValue::new(
+                id, Some(*value), format!("{value:.0}"),
+            ));
+            snapshot.set_history_for_test(id, values);
+            let json = format!(
+                r##"{{
+                    "schema_version": 1, "name": "Scale", "author": "test",
+                    "background": "#000000", "orientation": "portrait", "brightness": 80,
+                    "elements": [{{
+                        "id": "c", "type": "linegraph", "x": 0, "y": 0,
+                        "w": 100, "h": 100, "z": 0, "visible": true,
+                        "props": {{
+                            "bind": "{id}",
+                            "showXAxis": false, "showYAxis": false,
+                            "axisWidth": 1, "lineWidth": 1,
+                            "lineColor": "#00FF9C", "lineAlpha": 255
+                        }}
+                    }}]
+                }}"##
+            );
+            let result = render_project_with_sensors(
+                &json, &bundled_fonts_dir(), Some(&snapshot),
+            ).unwrap();
+            let line = rgb565(0, 255, 156);
+            let pixel = result.rgb565[*expected_row as usize * 320 + 99];
+            let above = result.rgb565[(*expected_row - 5) as usize * 320 + 99];
+            assert_eq!(pixel, line, "{id} should draw at row {expected_row}");
+            assert_ne!(above, line, "{id} should not be pinned to the top");
+        }
+    }
+
+    #[test]
+    fn image_alpha_is_composited_over_the_background() {
+        use image::{DynamicImage, ImageBuffer, Rgba};
+        let root = std::env::temp_dir().join(format!("rts-alpha-{}", std::process::id()));
+        let images = root.join("Images");
+        std::fs::create_dir_all(&images).unwrap();
+        let mut buffer = ImageBuffer::<Rgba<u8>, Vec<u8>>::new(3, 1);
+        buffer.put_pixel(0, 0, Rgba([255, 0, 0, 255]));
+        buffer.put_pixel(1, 0, Rgba([0, 0, 255, 128]));
+        buffer.put_pixel(2, 0, Rgba([0, 0, 255, 0]));
+        DynamicImage::ImageRgba8(buffer).save(images.join("alpha.png")).unwrap();
+
+        let json = r##"{
+            "schema_version": 1, "name": "Alpha", "author": "test",
+            "background": "#FFFFFF", "orientation": "portrait", "brightness": 80,
+            "elements": [{
+                "id": "i", "type": "image", "x": 0, "y": 0, "w": 3, "h": 1,
+                "z": 0, "visible": true,
+                "props": { "path": "alpha.png", "fit": "stretch" }
+            }]
+        }"##;
+        let result = render_project(json, root.to_str().unwrap()).unwrap();
+        let channels = |index: usize| -> (u32, u32, u32) {
+            let color = result.rgb565[index];
+            (
+                ((color >> 11) & 0x1F) as u32 * 255 / 31,
+                ((color >> 5) & 0x3F) as u32 * 255 / 63,
+                (color & 0x1F) as u32 * 255 / 31,
+            )
+        };
+        assert_eq!(channels(0), (255, 0, 0));
+        let (r, g, b) = channels(1);
+        assert!((100..160).contains(&r), "r={r}");
+        assert!((100..160).contains(&g), "g={g}");
+        assert!(b > 240, "b={b}");
+        assert_eq!(channels(2), (255, 255, 255));
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn chart_axis_and_line_use_separate_colours_and_alpha() {
+        let json = r##"{
+            "schema_version": 1, "name": "ChartColours", "author": "test",
+            "background": "#FFFFFF", "orientation": "portrait", "brightness": 80,
+            "elements": [{
+                "id": "c", "type": "linegraph", "x": 0, "y": 0, "w": 100, "h": 100,
+                "z": 0, "visible": true,
+                "props": {
+                    "values": [50, 50, 50], "min": 0.0, "max": 100.0,
+                    "axisColor": "#FF0000", "axisAlpha": 255,
+                    "lineColor": "#0000FF", "lineAlpha": 128,
+                    "showXAxis": true, "showYAxis": true,
+                    "axisWidth": 1, "lineWidth": 2
+                }
+            }]
+        }"##;
+        let result = render_project(json, &bundled_fonts_dir()).unwrap();
+        let channels = |index: usize| -> (u32, u32, u32) {
+            let color = result.rgb565[index];
+            (
+                ((color >> 11) & 0x1F) as u32 * 255 / 31,
+                ((color >> 5) & 0x3F) as u32 * 255 / 63,
+                (color & 0x1F) as u32 * 255 / 31,
+            )
+        };
+        let (ar, ag, ab) = channels(99 * 320 + 50); // bottom axis
+        assert!(ar > 200 && ag < 60 && ab < 60, "axis=({ar},{ag},{ab})");
+        let (lr, lg, lb) = channels(50 * 320 + 94); // flat chart line
+        assert!(lb > 150 && lr > 0 && lg > 0, "line=({lr},{lg},{lb})");
+    }
+
+    #[test]
+    fn image_widget_alpha_is_applied_on_top_of_png_alpha() {
+        use image::{DynamicImage, ImageBuffer, Rgba};
+        let root = std::env::temp_dir().join(format!("rts-widget-alpha-{}", std::process::id()));
+        let images = root.join("Images");
+        std::fs::create_dir_all(&images).unwrap();
+        let mut buffer = ImageBuffer::<Rgba<u8>, Vec<u8>>::new(1, 1);
+        buffer.put_pixel(0, 0, Rgba([255, 0, 0, 255]));
+        DynamicImage::ImageRgba8(buffer).save(images.join("solid.png")).unwrap();
+
+        let json = r##"{
+            "schema_version": 1, "name": "WidgetAlpha", "author": "test",
+            "background": "#FFFFFF", "orientation": "portrait", "brightness": 80,
+            "elements": [{
+                "id": "i", "type": "image", "x": 0, "y": 0, "w": 1, "h": 1,
+                "z": 0, "visible": true,
+                "props": { "path": "solid.png", "fit": "stretch", "alpha": 128 }
+            }]
+        }"##;
+        let result = render_project(json, root.to_str().unwrap()).unwrap();
+        let color = result.rgb565[0];
+        let r = ((color >> 11) & 0x1F) as u32 * 255 / 31;
+        let g = ((color >> 5) & 0x3F) as u32 * 255 / 63;
+        assert_eq!(r, 255);
+        assert!((100..160).contains(&g), "g={g}");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn chart_samples_use_a_fixed_twenty_slot_grid() {
+        assert_eq!(chart_x(0, CHART_POINTS, 200), 0);
+        assert_eq!(chart_x(19, CHART_POINTS, 200), 199);
+        assert_eq!(chart_x(0, 2, 200), 189);
+        assert_eq!(chart_x(1, 2, 200), 199);
+    }
+
+    #[test]
+    fn chart_y_max_follows_sensor_kind() {
+        assert_eq!(chart_y_max("cpu.usage", &[42.0], None, 0.0), 100.0);
+        assert_eq!(chart_y_max("ram.used_pct", &[42.0], None, 0.0), 100.0);
+        assert_eq!(chart_y_max("cpu.temp", &[45.0], None, 0.0), 100.0);
+        assert_eq!(chart_y_max("net.down_bps", &[1200.0], None, 0.0), 1500.0);
+        assert_eq!(chart_y_max("cpu.temp", &[45.0], Some(80.0), 0.0), 80.0);
+    }
+
+    #[test]
+    fn datetime_placeholders_use_the_supplied_format() {
+        use chrono::TimeZone;
+        let now = Local.with_ymd_and_hms(2026, 11, 28, 14, 46, 52).single().unwrap();
+        assert_eq!(
+            resolve_datetime_placeholders("{time:hh:mm:ss}", &now),
+            "14:46:52"
+        );
+        assert_eq!(
+            resolve_datetime_placeholders("{date:yyyy-MM-dd}", &now),
+            "2026-11-28"
+        );
+        assert_eq!(
+            resolve_datetime_placeholders("{time:%H:%M}", &now),
+            "14:46"
+        );
+        assert_eq!(
+            resolve_datetime_placeholders("{time:hh:mm} / {date:dd.MM}", &now),
+            "14:46 / 28.11"
+        );
+        assert_eq!(
+            resolve_datetime_placeholders("{cpu.temp} {time:nope}", &now),
+            "{cpu.temp} {time:nope}"
+        );
+    }
+
+    #[test]
+    fn framebuffer_converts_to_bgra() {
+        let mut frame = Framebuffer::new(rgb565(255, 0, 0), 320, 480);
+        assert_eq!(frame.get(0, 0), 0xF800);
+        frame.fill_rect(0, 0, 2, 1, rgb565(0, 0, 255));
+        let bgra = frame.to_bgra();
+        assert_eq!(&bgra[0..4], &[255, 0, 0, 255]);
+        assert_eq!(&bgra[4..8], &[255, 0, 0, 255]);
+        assert_eq!(&bgra[8..12], &[0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn render_project_draws_text_and_shapes() {
+        let json = r##"{
+            "schema_version": 1,
+            "name": "Render test",
+            "background": "#FFFFFF",
+            "orientation": "portrait",
+            "brightness": 80,
+            "elements": [
+                { "id": "bg", "type": "rect", "x": 10, "y": 10, "w": 40, "h": 20,
+                  "z": 0, "visible": true, "locked": false,
+                  "props": { "color": "#000000" } },
+                { "id": "label", "type": "text", "x": 60, "y": 20, "w": 120, "h": 30,
+                  "z": 1, "visible": true, "locked": false,
+                  "props": { "text": "CPU", "size": 20, "color": "#000000" } }
+            ]
+        }"##;
+
+        let result = render_project(json, &bundled_fonts_dir()).unwrap();
+        assert_eq!(result.rgb565.len(), 320 * 480);
+        assert_eq!(result.bgra.len(), 320 * 480 * 4);
+
+        // Solid rectangle: black at (10,10), white far away.
+        assert_ne!(result.rgb565[10 * 320 + 10], 0xFFFF);
+        assert_eq!(result.rgb565[100 * 320 + 300], 0xFFFF);
+
+        // Text produced at least one dark pixel in its box.
+        let dark = (20..50).flat_map(|y| (60..180).map(move |x| (x, y)))
+            .any(|(x, y)| result.rgb565[y * 320 + x] != 0xFFFF);
+        assert!(dark, "text rendering produced no pixels");
+    }
+}

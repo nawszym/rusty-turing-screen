@@ -1,0 +1,1375 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Window x:Class="RustyTuringScreen.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:muxc="using:Microsoft.UI.Xaml.Controls"
+        Title="Rusty Turing Screen">
+
+    <Grid x:Name="RootGrid" Background="#1C1C20">
+        <Grid.Resources>
+            <!-- Compact preview-option rows, copied from Rusty-Watch's menu style. -->
+            <Style x:Key="PreviewOptionItemStyle" TargetType="muxc:ToggleMenuFlyoutItem">
+                <Setter Property="Foreground" Value="{ThemeResource TextFillColorPrimaryBrush}" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="muxc:ToggleMenuFlyoutItem">
+                            <Grid x:Name="RootGrid" Height="32" Padding="8,0,12,0"
+                                  Background="Transparent" CornerRadius="4">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="44" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <FontIcon x:Name="CheckGlyph" Glyph="&#xE73E;" FontSize="12"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center"
+                                          Visibility="Collapsed"
+                                          Foreground="{TemplateBinding Foreground}" />
+                                <ContentPresenter x:Name="IconPresenter" Grid.Column="0"
+                                                  Content="{TemplateBinding Icon}"
+                                                  HorizontalAlignment="Center"
+                                                  VerticalAlignment="Center" />
+                                <TextBlock x:Name="ItemText" Grid.Column="1"
+                                           Text="{TemplateBinding Text}" FontSize="12"
+                                           Foreground="{TemplateBinding Foreground}"
+                                           VerticalAlignment="Center" />
+                                <VisualStateManager.VisualStateGroups>
+                                    <VisualStateGroup x:Name="CommonStates">
+                                        <VisualState x:Name="Normal" />
+                                        <VisualState x:Name="PointerOver">
+                                            <VisualState.Setters>
+                                                <Setter Target="RootGrid.Background"
+                                                        Value="{ThemeResource SystemControlHighlightListLowBrush}" />
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                        <VisualState x:Name="Pressed">
+                                            <VisualState.Setters>
+                                                <Setter Target="RootGrid.Background"
+                                                        Value="{ThemeResource SystemControlHighlightListMediumBrush}" />
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                        <VisualState x:Name="Disabled">
+                                            <VisualState.Setters>
+                                                <Setter Target="ItemText.Foreground"
+                                                        Value="{ThemeResource SystemControlDisabledBaseMediumLowBrush}" />
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                    </VisualStateGroup>
+                                    <VisualStateGroup x:Name="CheckStates">
+                                        <VisualState x:Name="Checked">
+                                            <VisualState.Setters>
+                                                <Setter Target="CheckGlyph.Visibility" Value="Visible" />
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                        <VisualState x:Name="Unchecked">
+                                            <VisualState.Setters>
+                                                <Setter Target="CheckGlyph.Visibility" Value="Collapsed" />
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                        <VisualState x:Name="Indeterminate">
+                                            <VisualState.Setters>
+                                                <Setter Target="CheckGlyph.Visibility" Value="Collapsed" />
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                    </VisualStateGroup>
+                                </VisualStateManager.VisualStateGroups>
+                            </Grid>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+        </Grid.Resources>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <muxc:InfoBar x:Name="StatusInfoBar" Grid.Row="0" IsOpen="False"
+                      Severity="Success" Message="{Binding Strings[StatusReady]}" />
+
+        <muxc:NavigationView x:Name="NavView" Grid.Row="1"
+                             PaneDisplayMode="Left" IsPaneOpen="True"
+                             IsSettingsVisible="False"
+                             OpenPaneLength="210" CompactPaneLength="48"
+                             SelectionChanged="NavView_SelectionChanged"
+                             Background="#1C1C20">
+            <muxc:NavigationView.MenuItems>
+                <muxc:NavigationViewItem x:Name="HomeNavItem"
+                                         Content="{Binding Strings[Home]}"
+                                         Tag="home" IsSelected="True">
+                    <muxc:NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE80F;" />
+                    </muxc:NavigationViewItem.Icon>
+                </muxc:NavigationViewItem>
+                <muxc:NavigationViewItem x:Name="EditorNavItem"
+                                         Content="{Binding Strings[Editor]}" Tag="editor"
+                                         Visibility="Collapsed">
+                    <muxc:NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE8A9;" />
+                    </muxc:NavigationViewItem.Icon>
+                </muxc:NavigationViewItem>
+                <muxc:NavigationViewItem x:Name="AssetsNavItem"
+                                         Content="{Binding Strings[Assets]}" Tag="assets">
+                    <muxc:NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE8B7;" />
+                    </muxc:NavigationViewItem.Icon>
+                </muxc:NavigationViewItem>
+                <!-- Hidden selection target: footer items do not change NavigationView.SelectedItem. -->
+                <muxc:NavigationViewItem x:Name="BlankNavItem" Tag="none"
+                                         Visibility="Collapsed" />
+            </muxc:NavigationView.MenuItems>
+            <muxc:NavigationView.PaneFooter>
+                <StackPanel HorizontalAlignment="Stretch">
+                    <muxc:NavigationViewItem x:Name="AppSettingsNavItem"
+                                             Content="{Binding Strings[AppSettings]}"
+                                             Tag="settings" HorizontalAlignment="Stretch">
+                        <muxc:NavigationViewItem.Icon>
+                            <FontIcon Glyph="&#xE713;" />
+                        </muxc:NavigationViewItem.Icon>
+                    </muxc:NavigationViewItem>
+                </StackPanel>
+            </muxc:NavigationView.PaneFooter>
+
+            <Grid>
+                <!-- HOME -->
+                <Grid x:Name="HomeView" Background="#1C1C20">
+                    <ScrollViewer VerticalScrollBarVisibility="Auto"
+                                  HorizontalScrollBarVisibility="Disabled">
+                        <StackPanel MaxWidth="1000" HorizontalAlignment="Center" Margin="0,32,0,40">
+                            <StackPanel Orientation="Horizontal" Spacing="16" Margin="0,0,0,28">
+                                <Image Source="ms-appx:///Assets/Logo.png" Width="64" Height="64"
+                                       VerticalAlignment="Center" />
+                                <StackPanel VerticalAlignment="Center">
+                                    <TextBlock Text="{Binding Strings[HomeWelcome]}" FontSize="28"
+                                               FontWeight="SemiBold" />
+                                    <TextBlock Text="{Binding Strings[HomeSubtitle]}" FontSize="13"
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                               Margin="0,6,0,0" TextWrapping="Wrap" />
+                                </StackPanel>
+                            </StackPanel>
+
+                            <Grid ColumnSpacing="12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Button Grid.Column="0" Padding="16" HorizontalAlignment="Stretch"
+                                        HorizontalContentAlignment="Left" Click="NewProject_Click">
+                                    <StackPanel Spacing="8">
+                                        <FontIcon Glyph="&#xE8B9;" FontSize="24" Foreground="#5AA7FF" />
+                                        <TextBlock Text="{Binding Strings[NewProject]}" FontSize="14"
+                                                   FontWeight="SemiBold" />
+                                        <TextBlock Text="{Binding Strings[NewProjectDesc]}" FontSize="11"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                   TextWrapping="Wrap" />
+                                    </StackPanel>
+                                </Button>
+                                <Button Grid.Column="1" Padding="16" HorizontalAlignment="Stretch"
+                                        HorizontalContentAlignment="Left" Click="OpenProject_Click">
+                                    <StackPanel Spacing="8">
+                                        <FontIcon Glyph="&#xE8E5;" FontSize="24" Foreground="#5AA7FF" />
+                                        <TextBlock Text="{Binding Strings[OpenProject]}" FontSize="14"
+                                                   FontWeight="SemiBold" />
+                                        <TextBlock Text="{Binding Strings[OpenProjectDesc]}" FontSize="11"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                   TextWrapping="Wrap" />
+                                    </StackPanel>
+                                </Button>
+                            </Grid>
+
+                            <Grid Margin="0,30,0,12">
+                                <TextBlock Text="{Binding Strings[RecentProjects]}" FontSize="18"
+                                           FontWeight="SemiBold" VerticalAlignment="Center" />
+                                <HyperlinkButton x:Name="ClearRecentButton"
+                                                 Content="{Binding Strings[ClearList]}"
+                                                 HorizontalAlignment="Right" Click="ClearRecent_Click" />
+                            </Grid>
+
+                            <Border Background="{ThemeResource ControlFillColorDefaultBrush}"
+                                    BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                                    BorderThickness="1" CornerRadius="6" MinHeight="120">
+                                <Grid>
+                                    <StackPanel x:Name="RecentEmptyState" Padding="20" Spacing="6"
+                                                HorizontalAlignment="Center" VerticalAlignment="Center">
+                                        <FontIcon Glyph="&#xE8B7;" FontSize="28"
+                                                  Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        <TextBlock Text="{Binding Strings[NoRecent]}" FontSize="14"
+                                                   FontWeight="SemiBold" HorizontalAlignment="Center" />
+                                        <TextBlock Text="{Binding Strings[NoRecentDesc]}" FontSize="12"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                   HorizontalAlignment="Center" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                    <ListView x:Name="RecentList" Visibility="Collapsed" Padding="4"
+                                              Background="Transparent" SelectionMode="Single"
+                                              IsItemClickEnabled="True" ItemClick="RecentList_ItemClick"
+                                              SelectionChanged="RecentList_SelectionChanged">
+                                        <ListView.ContextFlyout>
+                                            <muxc:MenuFlyout>
+                                                <muxc:MenuFlyoutItem
+                                                    Text="{Binding Strings[RemoveFromList]}"
+                                                    Click="RemoveRecent_Click">
+                                                    <muxc:MenuFlyoutItem.Icon>
+                                                        <FontIcon Glyph="&#xE711;" />
+                                                    </muxc:MenuFlyoutItem.Icon>
+                                                </muxc:MenuFlyoutItem>
+                                            </muxc:MenuFlyout>
+                                        </ListView.ContextFlyout>
+                                        <ListView.ItemTemplate>
+                                            <DataTemplate>
+                                                <Grid Padding="10,8" ColumnSpacing="12">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="34" />
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <Border Grid.Column="0" Width="34" Height="34"
+                                                            CornerRadius="6" Background="#2B3A55">
+                                                        <FontIcon Glyph="&#xE8B7;" FontSize="16"
+                                                                  Foreground="#9CC6FF"
+                                                                  HorizontalAlignment="Center"
+                                                                  VerticalAlignment="Center" />
+                                                    </Border>
+                                                    <StackPanel Grid.Column="1" VerticalAlignment="Center"
+                                                                Spacing="2">
+                                                        <TextBlock Text="{Binding Name}" FontSize="13"
+                                                                   FontWeight="SemiBold" />
+                                                        <TextBlock Text="{Binding Folder}" FontSize="11"
+                                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                                   TextTrimming="CharacterEllipsis" />
+                                                    </StackPanel>
+                                                    <StackPanel Grid.Column="2" Orientation="Horizontal"
+                                                                Spacing="12" VerticalAlignment="Center">
+                                                        <TextBlock Text="{Binding OpenedText}" FontSize="11"
+                                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                                        <FontIcon Glyph="&#xE76C;" FontSize="11"
+                                                                  Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                                    </StackPanel>
+                                                </Grid>
+                                            </DataTemplate>
+                                        </ListView.ItemTemplate>
+                                    </ListView>
+                                </Grid>
+                            </Border>
+
+                            <!-- Windows 11 style project gallery with room for preview.png. -->
+                            <Grid Margin="0,14,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="{Binding Strings[GalleryTitle]}" FontSize="18"
+                                           FontWeight="SemiBold" VerticalAlignment="Center" />
+                                <Button Grid.Column="1" Width="32" Height="32" CornerRadius="16"
+                                        Padding="0" HorizontalAlignment="Right"
+                                        AutomationProperties.Name="{Binding Strings[GalleryRefresh]}"
+                                        ToolTipService.ToolTip="{Binding Strings[GalleryRefresh]}"
+                                        Click="RefreshGallery_Click">
+                                    <FontIcon Glyph="&#xE72C;" FontSize="14" />
+                                </Button>
+                            </Grid>
+                            <TextBlock Text="{Binding Strings[GalleryDesc]}" FontSize="12"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                       TextWrapping="Wrap" />
+                            <TextBlock x:Name="GalleryEmptyText"
+                                       Text="{Binding Strings[GalleryEmpty]}" FontSize="12"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                       TextWrapping="Wrap" Margin="0,4,0,0" />
+                            <Border Padding="12" CornerRadius="8"
+                                    Background="{ThemeResource ControlFillColorDefaultBrush}"
+                                    BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                                    BorderThickness="1">
+                                <GridView x:Name="ProjectsGrid" SelectionMode="None" Padding="0"
+                                          ScrollViewer.VerticalScrollBarVisibility="Disabled"
+                                          SizeChanged="ProjectGrid_SizeChanged">
+                                    <GridView.ItemsPanel>
+                                        <ItemsPanelTemplate>
+                                            <muxc:ItemsWrapGrid Orientation="Horizontal"
+                                                                MaximumRowsOrColumns="3" />
+                                        </ItemsPanelTemplate>
+                                    </GridView.ItemsPanel>
+                                    <GridView.ItemTemplate>
+                                        <DataTemplate>
+                                            <Border Padding="12" Margin="4" CornerRadius="8"
+                                                    Background="{ThemeResource ControlFillColorSecondaryBrush}"
+                                                    BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                                                    BorderThickness="1">
+                                                <Grid>
+                                                    <Grid.RowDefinitions>
+                                                        <RowDefinition Height="140" />
+                                                        <RowDefinition Height="Auto" />
+                                                        <RowDefinition Height="Auto" />
+                                                        <RowDefinition Height="Auto" />
+                                                    </Grid.RowDefinitions>
+                                                    <Border CornerRadius="6"
+                                                            Background="{ThemeResource ControlFillColorDefaultBrush}"
+                                                            BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                                                            BorderThickness="1">
+                                                        <Grid>
+                                                            <FontIcon Glyph="&#xE8B7;" FontSize="40"
+                                                                      Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                                      HorizontalAlignment="Center"
+                                                                      VerticalAlignment="Center" />
+                                                            <Image Source="{Binding PreviewSource}"
+                                                                   Stretch="Uniform" />
+                                                        </Grid>
+                                                    </Border>
+                                                    <TextBlock Grid.Row="1" Text="{Binding Name}"
+                                                               FontSize="14" FontWeight="SemiBold"
+                                                               Margin="0,10,0,0"
+                                                               TextTrimming="CharacterEllipsis" />
+                                                    <TextBlock Grid.Row="2" Text="{Binding Folder}"
+                                                               FontSize="12" Margin="0,2,0,0"
+                                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                               TextTrimming="CharacterEllipsis" />
+                                                    <Grid Grid.Row="3" ColumnSpacing="8" Margin="0,10,0,0">
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="*" />
+                                                                <ColumnDefinition Width="Auto" />
+                                                            </Grid.ColumnDefinitions>
+                                                        <Border Padding="6,2" CornerRadius="4"
+                                                                Background="#2B3A55"
+                                                                HorizontalAlignment="Left"
+                                                                VerticalAlignment="Center"
+                                                                Visibility="{Binding BadgeVisibility}">
+                                                            <TextBlock Text="{Binding BadgeText}"
+                                                                       FontSize="10" Foreground="#9CC6FF" />
+                                                        </Border>
+                                                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
+                                                            <Button Width="36" Height="36"
+                                                                    CornerRadius="18" Padding="0"
+                                                                    IsEnabled="{Binding DeployEnabled}"
+                                                                    Background="{ThemeResource AccentFillColorDefaultBrush}"
+                                                                    Foreground="{ThemeResource TextOnAccentFillColorPrimaryBrush}"
+                                                                    BorderBrush="{ThemeResource AccentFillColorDefaultBrush}"
+                                                                    AutomationProperties.Name="{Binding Strings[Deploy]}"
+                                                                    ToolTipService.ToolTip="{Binding Strings[Deploy]}"
+                                                                    Tag="{Binding File}"
+                                                                    Click="ProjectDeploy_Click">
+                                                                <FontIcon Glyph="&#xE896;" FontSize="16" />
+                                                            </Button>
+                                                            <Button Width="36" Height="36"
+                                                                    CornerRadius="18" Padding="0"
+                                                                    Background="{ThemeResource ControlFillColorSecondaryBrush}"
+                                                                    Foreground="{ThemeResource TextFillColorPrimaryBrush}"
+                                                                    BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                                                                    AutomationProperties.Name="{Binding Strings[Edit]}"
+                                                                    ToolTipService.ToolTip="{Binding Strings[Edit]}"
+                                                                    Tag="{Binding File}"
+                                                                    Click="ProjectEdit_Click">
+                                                                <TextBlock Text="✏" FontFamily="Segoe UI Symbol" FontSize="14"
+                                                                   HorizontalAlignment="Center"
+                                                                   VerticalAlignment="Center" />
+                                                            </Button>
+                                                        </StackPanel>
+                                                    </Grid>
+                                                </Grid>
+                                            </Border>
+                                        </DataTemplate>
+                                    </GridView.ItemTemplate>
+                                </GridView>
+                            </Border>
+
+                            <Border Margin="0,28,0,0" Padding="16" CornerRadius="6"
+                                    Background="{ThemeResource ControlFillColorDefaultBrush}"
+                                    BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                                    BorderThickness="1">
+                                <Grid ColumnSpacing="16">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <FontIcon Glyph="&#xE9A5;" FontSize="22" Foreground="#5AA7FF"
+                                              VerticalAlignment="Center" />
+                                    <StackPanel Grid.Column="1" Spacing="4" VerticalAlignment="Center">
+                                        <TextBlock Text="{Binding Strings[TargetDevice]}" FontSize="12"
+                                                   FontWeight="SemiBold" />
+                                        <TextBlock Text="{Binding Strings[DeviceSpec]}" FontSize="11"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        <TextBlock x:Name="HomeVersionText" Text="" FontSize="11"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    </StackPanel>
+                                </Grid>
+                            </Border>
+                        </StackPanel>
+                    </ScrollViewer>
+                </Grid>
+
+                <!-- EDITOR: empty canvas with exact screen boundaries -->
+                <Grid x:Name="EditorView" Visibility="Collapsed" Background="#161619">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="40" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <Border Grid.Row="0" Padding="14,0"
+                            BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
+                            BorderThickness="0,0,0,1">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Orientation="Horizontal" Spacing="12"
+                                        VerticalAlignment="Center">
+                                <TextBlock Text="{Binding Strings[Preview]}" FontSize="12"
+                                           FontWeight="SemiBold" VerticalAlignment="Center" />
+                                <TextBlock x:Name="EditorSizeText" Text="320 x 480" FontSize="11"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                           VerticalAlignment="Center" />
+                                <TextBlock x:Name="EditorOrientationText" Text="portrait" FontSize="11"
+                                           Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
+                                           VerticalAlignment="Center" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
+                            <Button x:Name="PreviewOptionsButton" VerticalAlignment="Center"
+                                    Padding="8,4"
+                                    AutomationProperties.Name="{Binding Strings[PreviewOptions]}">
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <FontIcon Glyph="&#xE712;" FontSize="12" />
+                                    <TextBlock Text="{Binding Strings[PreviewOptions]}" FontSize="12" />
+                                </StackPanel>
+                                <Button.Flyout>
+                                    <muxc:MenuFlyout x:Name="PreviewOptionsFlyout" Placement="Bottom">
+                                        <muxc:ToggleMenuFlyoutItem x:Name="PreviewGridToggle"
+                                                                   Style="{StaticResource PreviewOptionItemStyle}"
+                                                                   Click="PreviewGridToggle_Click" />
+                                    </muxc:MenuFlyout>
+                                </Button.Flyout>
+                            </Button>
+                            <Button x:Name="AddWidgetButton"
+                                    Click="AddWidgetButton_Click" VerticalAlignment="Center"
+                                    Padding="8,4"
+                                    AutomationProperties.Name="{Binding Strings[AddWidget]}">
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <FontIcon Glyph="&#xE710;" FontSize="12" />
+                                    <TextBlock Text="{Binding Strings[AddWidget]}" FontSize="12" />
+                                </StackPanel>
+                                <Button.Flyout>
+                                    <muxc:Flyout x:Name="AddWidgetFlyout" Placement="Bottom">
+                                        <StackPanel x:Name="WidgetFlyoutRoot" Width="320" Spacing="8">
+                                            <StackPanel.Resources>
+                                                <DataTemplate x:Key="WidgetFlyoutItemTemplate">
+                                                    <Grid ColumnSpacing="10" Padding="6,8">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="30" />
+                                                            <ColumnDefinition Width="*" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <Border Width="30" Height="30" CornerRadius="6"
+                                                                Background="{ThemeResource AccentFillColorDefaultBrush}">
+                                                            <FontIcon Glyph="{Binding Glyph}" FontSize="14"
+                                                                      Foreground="White"
+                                                                      HorizontalAlignment="Center"
+                                                                      VerticalAlignment="Center" />
+                                                        </Border>
+                                                        <StackPanel Grid.Column="1" Spacing="2">
+                                                            <TextBlock Text="{Binding Title}" FontSize="12"
+                                                                       FontWeight="SemiBold" />
+                                                            <TextBlock Text="{Binding Description}" FontSize="10"
+                                                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                                       TextWrapping="Wrap" />
+                                                        </StackPanel>
+                                                    </Grid>
+                                                </DataTemplate>
+                                            </StackPanel.Resources>
+                                            <TextBlock Text="{Binding Strings[AddWidget]}" FontSize="14"
+                                                       FontWeight="SemiBold" />
+                                            <TextBox x:Name="WidgetSearchBox"
+                                                     PlaceholderText="{Binding Strings[SearchWidgets]}"
+                                                     TextChanged="WidgetSearchBox_TextChanged" />
+                                            <ScrollViewer MaxHeight="280" VerticalScrollBarVisibility="Auto">
+                                                <StackPanel x:Name="WidgetFlyoutGroups" Spacing="6" />
+                                            </ScrollViewer>
+                                            <TextBlock x:Name="WidgetFlyoutEmpty" Visibility="Collapsed"
+                                                       Text="{Binding Strings[NoWidgetsFound]}" FontSize="11"
+                                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        </StackPanel>
+                                    </muxc:Flyout>
+                                </Button.Flyout>
+                            </Button>
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+                    <Grid Grid.Row="1">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="320" />
+                        </Grid.ColumnDefinitions>
+
+                        <Viewbox Grid.Column="0" Stretch="Uniform" Margin="24">
+                            <Grid x:Name="EditorCanvas" Width="320" Height="480"
+                                  Background="#000000"
+                                  DoubleTapped="EditorCanvas_DoubleTapped"
+                                  PointerPressed="EditorCanvas_PointerPressed"
+                                  KeyDown="EditorCanvas_KeyDown">
+                                <Canvas x:Name="EditorWidgetCanvas">
+                                    <Image x:Name="EditorRenderImage" Stretch="Fill"
+                                           IsHitTestVisible="False" />
+                                </Canvas>
+                                <Canvas x:Name="EditorGridCanvas" IsHitTestVisible="False"
+                                        Visibility="Collapsed" />
+                                <Canvas x:Name="EditorHitCanvas"
+                                        PointerPressed="EditorHitCanvas_PointerPressed" />
+                                <Canvas x:Name="EditorOutlineCanvas"
+                                        PointerPressed="OutlineCanvas_PointerPressed"
+                                        PointerMoved="OutlineCanvas_PointerMoved"
+                                        PointerReleased="OutlineCanvas_PointerReleased"
+                                        PointerCanceled="OutlineCanvas_PointerReleased" />
+                                <Border BorderBrush="#60CDFF" BorderThickness="2"
+                                        IsHitTestVisible="False" />
+                            </Grid>
+                        </Viewbox>
+
+                        <!-- RIGHTSIDEBAR: layers panel styled after rightsidebar.png. -->
+                        <Border Grid.Column="1" Padding="16"
+                                BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
+                                BorderThickness="1,0,0,0" Background="#1C1C20">
+                            <ScrollViewer VerticalScrollBarVisibility="Auto"
+                                          HorizontalScrollBarVisibility="Disabled">
+                                <!-- Right margin reserves room for the overlay scrollbar. -->
+                                <StackPanel Spacing="4" Margin="0,0,14,8">
+                                    <TextBlock Text="{Binding Strings[LayersTitle]}" FontSize="18"
+                                               FontWeight="SemiBold" />
+                                    <TextBlock Text="{Binding Strings[LayersDesc]}" FontSize="11"
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                               TextWrapping="Wrap" Margin="0,2,0,8" />
+                                    <TextBlock x:Name="LayersEmptyText"
+                                               Text="{Binding Strings[NoLayers]}" FontSize="12"
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                               TextWrapping="Wrap" Padding="8,12" />
+                                    <Border Padding="6" CornerRadius="6"
+                                            Background="{ThemeResource ControlFillColorDefaultBrush}"
+                                            BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                                            BorderThickness="1">
+                                        <ListView x:Name="LayersList" SelectionMode="Single" Padding="0"
+                                                  ScrollViewer.VerticalScrollBarVisibility="Disabled"
+                                                  SelectionChanged="LayersList_SelectionChanged">
+                                            <ListView.ItemContainerStyle>
+                                                <Style TargetType="ListViewItem">
+                                                    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                                    <Setter Property="MinHeight" Value="0" />
+                                                    <Setter Property="Padding" Value="0" />
+                                                </Style>
+                                            </ListView.ItemContainerStyle>
+                                            <ListView.ItemTemplate>
+                                                <DataTemplate>
+                                                    <Grid ColumnSpacing="4" Padding="6,5">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="20" />
+                                                            <ColumnDefinition Width="*" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <FontIcon Glyph="{Binding Glyph}" FontSize="13"
+                                                                  Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                                  Opacity="{Binding ContentOpacity}"
+                                                                  VerticalAlignment="Center" />
+                                                        <StackPanel Grid.Column="1" Spacing="1"
+                                                                    MinWidth="0"
+                                                                    VerticalAlignment="Center"
+                                                                    Opacity="{Binding ContentOpacity}">
+                                                            <TextBlock Text="{Binding Title}" FontSize="12"
+                                                                       FontWeight="SemiBold"
+                                                                       TextTrimming="CharacterEllipsis" />
+                                                            <TextBlock Text="{Binding Subtitle}" FontSize="10"
+                                                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                                       TextTrimming="CharacterEllipsis" />
+                                                        </StackPanel>
+                                                        <StackPanel Grid.Column="2" Orientation="Horizontal"
+                                                                    Spacing="2" VerticalAlignment="Center">
+                                                            <Button Tag="{Binding Id}" Padding="6,4" MinWidth="0"
+                                                                    Click="ToggleLayerVisibility_Click"
+                                                                    AutomationProperties.Name="{Binding VisibilityText}"
+                                                                    ToolTipService.ToolTip="{Binding VisibilityText}">
+                                                                <FontIcon Glyph="{Binding VisibilityGlyph}" FontSize="11" />
+                                                            </Button>
+                                                            <Button Tag="{Binding Id}" Padding="6,4" MinWidth="0"
+                                                                    Click="LayerUp_Click" IsEnabled="{Binding CanMoveUp}"
+                                                                    AutomationProperties.Name="{Binding MoveUpText}"
+                                                                    ToolTipService.ToolTip="{Binding MoveUpText}">
+                                                                <FontIcon Glyph="&#xE70E;" FontSize="11" />
+                                                            </Button>
+                                                            <Button Tag="{Binding Id}" Padding="6,4" MinWidth="0"
+                                                                    Click="LayerDown_Click" IsEnabled="{Binding CanMoveDown}"
+                                                                    AutomationProperties.Name="{Binding MoveDownText}"
+                                                                    ToolTipService.ToolTip="{Binding MoveDownText}">
+                                                                <FontIcon Glyph="&#xE70D;" FontSize="11" />
+                                                            </Button>
+                                                            <Button Tag="{Binding Id}" Padding="6,4" MinWidth="0"
+                                                                    Click="RemoveLayer_Click"
+                                                                    AutomationProperties.Name="{Binding RemoveText}"
+                                                                    ToolTipService.ToolTip="{Binding RemoveText}">
+                                                                <FontIcon Glyph="&#xE74D;" FontSize="11" />
+                                                            </Button>
+                                                        </StackPanel>
+                                                    </Grid>
+                                                </DataTemplate>
+                                            </ListView.ItemTemplate>
+                                        </ListView>
+                                    </Border>
+
+                                    <TextBlock x:Name="InspectorTitle" Text="" FontSize="18"
+                                               FontWeight="SemiBold" Margin="0,16,0,0" />
+                                    <TextBlock x:Name="NoSelectionText"
+                                               Text="{Binding Strings[NoSelection]}" FontSize="11"
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                               TextWrapping="Wrap" />
+                                    <StackPanel x:Name="TextSettingsPanel" Visibility="Collapsed"
+                                                Spacing="4">
+                                        <TextBlock Text="{Binding Strings[TextContentLabel]}" FontSize="11"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        <TextBox x:Name="WidgetTextInput"
+                                                 HorizontalAlignment="Stretch"
+                                                 AcceptsReturn="False"
+                                                 TextWrapping="NoWrap"
+                                                 TextChanged="WidgetTextInput_TextChanged" />
+                                        <TextBlock Text="{Binding Strings[TextContentHint]}" FontSize="10"
+                                                   TextWrapping="Wrap"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        <TextBlock Text="{Binding Strings[WidgetFontLabel]}" FontSize="11"
+                                                   Margin="0,12,0,0"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        <ComboBox x:Name="WidgetFontCombo" HorizontalAlignment="Stretch"
+                                                  DisplayMemberPath="Name"
+                                                  SelectionChanged="WidgetFontCombo_SelectionChanged" />
+                                        <TextBlock Text="{Binding Strings[FontSizeLabel]}" FontSize="11"
+                                                   Margin="0,12,0,4"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        <Grid ColumnSpacing="10">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="42" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <Border Height="28" CornerRadius="4"
+                                                    Background="{ThemeResource ControlFillColorDefaultBrush}"
+                                                    BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                                                    BorderThickness="1">
+                                                <TextBox x:Name="FontSizeValue" Text="20" Tag="size" FontSize="11"
+                                                         TextAlignment="Center" Width="42"
+                                                         Padding="0,2,0,0" BorderThickness="0"
+                                                         Background="Transparent"
+                                                         LostFocus="NumberBox_Commit"
+                                                         KeyDown="NumberBox_KeyDown"
+                                                         HorizontalAlignment="Center"
+                                                         VerticalAlignment="Center" />
+                                            </Border>
+                                            <Slider x:Name="FontSizeSlider" Grid.Column="1"
+                                                    Minimum="8" Maximum="160"
+                                                    ValueChanged="FontSizeSlider_ValueChanged" />
+                                        </Grid>
+
+                                        <!-- Text colour -->
+                                        <TextBlock Text="{Binding Strings[Color]}" FontSize="11"
+                                                   Margin="0,12,0,4"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        <Button x:Name="ColorButton" Click="ColorButton_Click"
+                                                HorizontalContentAlignment="Left"
+                                                AutomationProperties.Name="{Binding Strings[ChooseColor]}">
+                                            <StackPanel Orientation="Horizontal" Spacing="10">
+                                                <Border x:Name="ColorSwatch" Width="34" Height="18"
+                                                        CornerRadius="3" Background="White"
+                                                        BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                                                        BorderThickness="1" />
+                                                <TextBlock x:Name="ColorValue" Text="#FFFFFF" FontSize="11"
+                                                           VerticalAlignment="Center" />
+                                            </StackPanel>
+                                        </Button>
+
+                                        <!-- Position X / Y -->
+                                        <Grid ColumnSpacing="12" Margin="0,12,0,0">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Grid.Column="0" Spacing="2">
+                                                <Grid>
+                                                    <TextBlock Text="{Binding Strings[PositionX]}" FontSize="11"
+                                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                               VerticalAlignment="Center" />
+                                                    <TextBlock x:Name="XPositionValue" Text="0" FontSize="11"
+                                                               FontWeight="SemiBold" HorizontalAlignment="Right"
+                                                               VerticalAlignment="Center" />
+                                                </Grid>
+                                                <Slider x:Name="XPositionSlider" Minimum="0" Maximum="320"
+                                                        ValueChanged="PositionSlider_ValueChanged" />
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="1" Spacing="2">
+                                                <Grid>
+                                                    <TextBlock Text="{Binding Strings[PositionY]}" FontSize="11"
+                                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                               VerticalAlignment="Center" />
+                                                    <TextBlock x:Name="YPositionValue" Text="0" FontSize="11"
+                                                               FontWeight="SemiBold" HorizontalAlignment="Right"
+                                                               VerticalAlignment="Center" />
+                                                </Grid>
+                                                <Slider x:Name="YPositionSlider" Minimum="0" Maximum="480"
+                                                        ValueChanged="PositionSlider_ValueChanged" />
+                                            </StackPanel>
+                                        </Grid>
+
+                                        <TextBlock Text="{Binding Strings[Alignment]}" FontSize="11"
+                                                   Margin="0,12,0,4"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        <StackPanel Orientation="Horizontal" Spacing="2"
+                                                    HorizontalAlignment="Left">
+                                            <Button Tag="left" Width="34" MinWidth="0" Padding="0"
+                                                    Click="AlignButton_Click"
+                                                    AutomationProperties.Name="{Binding Strings[AlignLeft]}"
+                                                    ToolTipService.ToolTip="{Binding Strings[AlignLeft]}">
+                                                <TextBlock Text="←" FontSize="18" FontFamily="Segoe UI" />
+                                            </Button>
+                                            <Button Tag="center" Width="34" MinWidth="0" Padding="0"
+                                                    Click="AlignButton_Click"
+                                                    AutomationProperties.Name="{Binding Strings[AlignCenter]}"
+                                                    ToolTipService.ToolTip="{Binding Strings[AlignCenter]}">
+                                                <TextBlock Text="●" FontSize="14" FontFamily="Segoe UI" />
+                                            </Button>
+                                            <Button Tag="right" Width="34" MinWidth="0" Padding="0"
+                                                    Click="AlignButton_Click"
+                                                    AutomationProperties.Name="{Binding Strings[AlignRight]}"
+                                                    ToolTipService.ToolTip="{Binding Strings[AlignRight]}">
+                                                <TextBlock Text="→" FontSize="18" FontFamily="Segoe UI" />
+                                            </Button>
+                                            <Rectangle Width="1" Height="20" Margin="2,0"
+                                                       VerticalAlignment="Center"
+                                                       Fill="{ThemeResource DividerStrokeColorDefaultBrush}" />
+                                            <Button Tag="top" Width="34" MinWidth="0" Padding="0"
+                                                    Click="VAlignButton_Click"
+                                                    AutomationProperties.Name="{Binding Strings[AlignTop]}"
+                                                    ToolTipService.ToolTip="{Binding Strings[AlignTop]}">
+                                                <TextBlock Text="↑" FontSize="18" FontFamily="Segoe UI" />
+                                            </Button>
+                                            <Button Tag="center" Width="34" MinWidth="0" Padding="0"
+                                                    Click="VAlignButton_Click"
+                                                    AutomationProperties.Name="{Binding Strings[AlignCenter]}"
+                                                    ToolTipService.ToolTip="{Binding Strings[AlignCenter]}">
+                                                <TextBlock Text="●" FontSize="14" FontFamily="Segoe UI" />
+                                            </Button>
+                                            <Button Tag="bottom" Width="34" MinWidth="0" Padding="0"
+                                                    Click="VAlignButton_Click"
+                                                    AutomationProperties.Name="{Binding Strings[AlignBottom]}"
+                                                    ToolTipService.ToolTip="{Binding Strings[AlignBottom]}">
+                                                <TextBlock Text="↓" FontSize="18" FontFamily="Segoe UI" />
+                                            </Button>
+                                        </StackPanel>
+
+                                    </StackPanel>
+
+                                    <StackPanel x:Name="ImageSettingsPanel" Visibility="Collapsed"
+                                                Spacing="4">
+                                        <TextBlock Text="{Binding Strings[ImageFileLabel]}" FontSize="11"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        <ComboBox x:Name="ImageFileCombo" HorizontalAlignment="Stretch"
+                                                  SelectionChanged="ImageFileCombo_SelectionChanged" />
+                                        <TextBlock Text="{Binding Strings[ImageFitLabel]}" FontSize="11"
+                                                   Margin="0,12,0,4"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                            <RadioButton x:Name="ImageFitStretch" Tag="stretch"
+                                                         GroupName="ImageFit" FontSize="11"
+                                                         Content="{Binding Strings[ImageFitStretch]}"
+                                                         Checked="ImageFit_Checked" />
+                                            <RadioButton x:Name="ImageFitContain" Tag="contain"
+                                                         GroupName="ImageFit" FontSize="11"
+                                                         Content="{Binding Strings[ImageFitContain]}"
+                                                         Checked="ImageFit_Checked" />
+                                        </StackPanel>
+                                        <TextBlock Text="{Binding Strings[ImageFitHint]}" FontSize="10"
+                                                   TextWrapping="Wrap" Margin="0,4,0,0"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        <Grid ColumnSpacing="12" Margin="0,12,0,0">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Spacing="2">
+                                                <Grid>
+                                                    <TextBlock Text="{Binding Strings[ImageWidthLabel]}" FontSize="11"
+                                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                               VerticalAlignment="Center" />
+                                                    <TextBox x:Name="ImageWidthValue" Tag="w" TextAlignment="Right" Width="44" Padding="0,2,2,0" BorderThickness="0" Background="Transparent" LostFocus="NumberBox_Commit" KeyDown="NumberBox_KeyDown" Text="120" FontSize="11"
+                                                               FontWeight="SemiBold" HorizontalAlignment="Right"
+                                                               VerticalAlignment="Center" />
+                                                </Grid>
+                                                <Slider x:Name="ImageWidthSlider" Minimum="8" Maximum="320"
+                                                        ValueChanged="ImageSizeSlider_ValueChanged" />
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="1" Spacing="2">
+                                                <Grid>
+                                                    <TextBlock Text="{Binding Strings[ImageHeightLabel]}" FontSize="11"
+                                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                               VerticalAlignment="Center" />
+                                                    <TextBox x:Name="ImageHeightValue" Tag="h" TextAlignment="Right" Width="44" Padding="0,2,2,0" BorderThickness="0" Background="Transparent" LostFocus="NumberBox_Commit" KeyDown="NumberBox_KeyDown" Text="120" FontSize="11"
+                                                               FontWeight="SemiBold" HorizontalAlignment="Right"
+                                                               VerticalAlignment="Center" />
+                                                </Grid>
+                                                <Slider x:Name="ImageHeightSlider" Minimum="8" Maximum="480"
+                                                        ValueChanged="ImageSizeSlider_ValueChanged" />
+                                            </StackPanel>
+                                        </Grid>
+                                        <Grid Margin="0,12,0,4">
+                                            <TextBlock Text="{Binding Strings[OpacityLabel]}" FontSize="11"
+                                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                       VerticalAlignment="Center" />
+                                            <TextBox x:Name="ImageAlphaValue" Text="255" Tag="alpha"
+                                                     Width="44" FontSize="11" TextAlignment="Right"
+                                                     Padding="0,2,2,0" BorderThickness="0"
+                                                     Background="Transparent"
+                                                     LostFocus="NumberBox_Commit"
+                                                     KeyDown="NumberBox_KeyDown"
+                                                     FontWeight="SemiBold" HorizontalAlignment="Right"
+                                                     VerticalAlignment="Center" />
+                                        </Grid>
+                                        <Slider x:Name="ImageAlphaSlider" Minimum="0" Maximum="255"
+                                                ValueChanged="ImageAlphaSlider_ValueChanged" />
+                                        <Grid ColumnSpacing="12" Margin="0,12,0,0">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Grid.Column="0" Spacing="2">
+                                                <Grid>
+                                                    <TextBlock Text="{Binding Strings[PositionX]}" FontSize="11"
+                                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                               VerticalAlignment="Center" />
+                                                    <TextBlock x:Name="ImageXValue" Text="0" FontSize="11"
+                                                               FontWeight="SemiBold" HorizontalAlignment="Right"
+                                                               VerticalAlignment="Center" />
+                                                </Grid>
+                                                <Slider x:Name="ImageXSlider" Minimum="0" Maximum="320"
+                                                        ValueChanged="PositionSlider_ValueChanged" />
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="1" Spacing="2">
+                                                <Grid>
+                                                    <TextBlock Text="{Binding Strings[PositionY]}" FontSize="11"
+                                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                               VerticalAlignment="Center" />
+                                                    <TextBlock x:Name="ImageYValue" Text="0" FontSize="11"
+                                                               FontWeight="SemiBold" HorizontalAlignment="Right"
+                                                               VerticalAlignment="Center" />
+                                                </Grid>
+                                                <Slider x:Name="ImageYSlider" Minimum="0" Maximum="480"
+                                                        ValueChanged="PositionSlider_ValueChanged" />
+                                            </StackPanel>
+                                        </Grid>
+                                    </StackPanel>
+
+                                    <StackPanel x:Name="ChartSettingsPanel" Visibility="Collapsed"
+                                                Spacing="4">
+                                        <TextBlock Text="{Binding Strings[ChartSensorLabel]}" FontSize="11"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        <ComboBox x:Name="ChartSensorCombo" HorizontalAlignment="Stretch"
+                                                  DisplayMemberPath="Title"
+                                                  SelectedValuePath="Id"
+                                                  SelectionChanged="ChartSensorCombo_SelectionChanged" />
+                                        <Grid ColumnSpacing="8" Margin="0,12,0,0">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Spacing="4">
+                                                <TextBlock Text="{Binding Strings[ChartAxisColor]}" FontSize="11"
+                                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                                <Button x:Name="ChartAxisColorButton"
+                                                        Click="ChartAxisColorButton_Click"
+                                                        HorizontalContentAlignment="Left"
+                                                        AutomationProperties.Name="{Binding Strings[ChartAxisColor]}">
+                                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                                        <Border x:Name="ChartAxisColorSwatch" Width="28" Height="18"
+                                                                CornerRadius="3" Background="#00FF9C"
+                                                                BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                                                                BorderThickness="1" />
+                                                        <TextBlock x:Name="ChartAxisColorValue" Text="#00FF9C"
+                                                                   FontSize="10" VerticalAlignment="Center" />
+                                                    </StackPanel>
+                                                </Button>
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="1" Spacing="4">
+                                                <TextBlock Text="{Binding Strings[ChartLineColor]}" FontSize="11"
+                                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                                <Button x:Name="ChartLineColorButton"
+                                                        Click="ChartLineColorButton_Click"
+                                                        HorizontalContentAlignment="Left"
+                                                        AutomationProperties.Name="{Binding Strings[ChartLineColor]}">
+                                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                                        <Border x:Name="ChartLineColorSwatch" Width="28" Height="18"
+                                                                CornerRadius="3" Background="#00FF9C"
+                                                                BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                                                                BorderThickness="1" />
+                                                        <TextBlock x:Name="ChartLineColorValue" Text="#00FF9C"
+                                                                   FontSize="10" VerticalAlignment="Center" />
+                                                    </StackPanel>
+                                                </Button>
+                                            </StackPanel>
+                                        </Grid>
+                                        <Grid ColumnSpacing="12">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <CheckBox x:Name="ChartShowXCheck"
+                                                  Content="{Binding Strings[ChartShowXAxis]}"
+                                                  Click="ChartAxisCheck_Click" />
+                                        <CheckBox Grid.Column="1" x:Name="ChartShowYCheck"
+                                                  Content="{Binding Strings[ChartShowYAxis]}"
+                                                  Click="ChartAxisCheck_Click" />
+                                        </Grid>
+                                        <Grid ColumnSpacing="12" Margin="0,12,0,0">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Spacing="2">
+                                                <Grid>
+                                                    <TextBlock Text="{Binding Strings[ChartAxisWidthLabel]}" FontSize="11"
+                                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                               VerticalAlignment="Center" />
+                                                    <TextBox x:Name="ChartAxisWidthValue" Text="1" Tag="axisWidth"
+                                                             Width="38" FontSize="11" TextAlignment="Right"
+                                                             Padding="0,2,2,0" BorderThickness="0"
+                                                             Background="Transparent"
+                                                             LostFocus="NumberBox_Commit"
+                                                             KeyDown="NumberBox_KeyDown"
+                                                             HorizontalAlignment="Right"
+                                                             VerticalAlignment="Center" />
+                                                </Grid>
+                                                <Slider x:Name="ChartAxisWidthSlider" Minimum="1" Maximum="8"
+                                                        ValueChanged="ChartWidthSlider_ValueChanged" />
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="1" Spacing="2">
+                                                <Grid>
+                                                    <TextBlock Text="{Binding Strings[ChartLineWidthLabel]}" FontSize="11"
+                                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                               VerticalAlignment="Center" />
+                                                    <TextBox x:Name="ChartLineWidthValue" Text="2" Tag="lineWidth"
+                                                             Width="38" FontSize="11" TextAlignment="Right"
+                                                             Padding="0,2,2,0" BorderThickness="0"
+                                                             Background="Transparent"
+                                                             LostFocus="NumberBox_Commit"
+                                                             KeyDown="NumberBox_KeyDown"
+                                                             HorizontalAlignment="Right"
+                                                             VerticalAlignment="Center" />
+                                                </Grid>
+                                                <Slider x:Name="ChartLineWidthSlider" Minimum="1" Maximum="8"
+                                                        ValueChanged="ChartWidthSlider_ValueChanged" />
+                                            </StackPanel>
+                                        </Grid>
+                                        <Grid ColumnSpacing="12" Margin="0,12,0,0">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Spacing="2">
+                                                <Grid>
+                                                    <TextBlock Text="{Binding Strings[ImageWidthLabel]}" FontSize="11"
+                                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                               VerticalAlignment="Center" />
+                                                    <TextBox x:Name="ChartWidthPxValue" Tag="w" TextAlignment="Right" Width="44" Padding="0,2,2,0" BorderThickness="0" Background="Transparent" LostFocus="NumberBox_Commit" KeyDown="NumberBox_KeyDown" Text="120" FontSize="11"
+                                                               FontWeight="SemiBold" HorizontalAlignment="Right"
+                                                               VerticalAlignment="Center" />
+                                                </Grid>
+                                                <Slider x:Name="ChartWidthPxSlider" Minimum="8" Maximum="320"
+                                                        ValueChanged="ChartSizeSlider_ValueChanged" />
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="1" Spacing="2">
+                                                <Grid>
+                                                    <TextBlock Text="{Binding Strings[ImageHeightLabel]}" FontSize="11"
+                                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                               VerticalAlignment="Center" />
+                                                    <TextBox x:Name="ChartHeightPxValue" Tag="h" TextAlignment="Right" Width="44" Padding="0,2,2,0" BorderThickness="0" Background="Transparent" LostFocus="NumberBox_Commit" KeyDown="NumberBox_KeyDown" Text="120" FontSize="11"
+                                                               FontWeight="SemiBold" HorizontalAlignment="Right"
+                                                               VerticalAlignment="Center" />
+                                                </Grid>
+                                                <Slider x:Name="ChartHeightPxSlider" Minimum="8" Maximum="480"
+                                                        ValueChanged="ChartSizeSlider_ValueChanged" />
+                                            </StackPanel>
+                                        </Grid>
+                                        <TextBlock Text="{Binding Strings[ChartHint]}" FontSize="10"
+                                                   TextWrapping="Wrap"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        <Grid ColumnSpacing="12" Margin="0,12,0,0">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Grid.Column="0" Spacing="2">
+                                                <Grid>
+                                                    <TextBlock Text="{Binding Strings[PositionX]}" FontSize="11"
+                                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                               VerticalAlignment="Center" />
+                                                    <TextBlock x:Name="ChartXValue" Text="0" FontSize="11"
+                                                               FontWeight="SemiBold" HorizontalAlignment="Right"
+                                                               VerticalAlignment="Center" />
+                                                </Grid>
+                                                <Slider x:Name="ChartXSlider" Minimum="0" Maximum="320"
+                                                        ValueChanged="PositionSlider_ValueChanged" />
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="1" Spacing="2">
+                                                <Grid>
+                                                    <TextBlock Text="{Binding Strings[PositionY]}" FontSize="11"
+                                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                               VerticalAlignment="Center" />
+                                                    <TextBlock x:Name="ChartYValue" Text="0" FontSize="11"
+                                                               FontWeight="SemiBold" HorizontalAlignment="Right"
+                                                               VerticalAlignment="Center" />
+                                                </Grid>
+                                                <Slider x:Name="ChartYSlider" Minimum="0" Maximum="480"
+                                                        ValueChanged="PositionSlider_ValueChanged" />
+                                            </StackPanel>
+                                        </Grid>
+                                    </StackPanel>
+
+                                    <StackPanel x:Name="ScaleModePanel" Visibility="Collapsed" Spacing="4">
+                                        <Button x:Name="ScaleModeButton" Click="ScaleModeButton_Click"
+                                                HorizontalAlignment="Stretch"
+                                                HorizontalContentAlignment="Left" Margin="0,12,0,0">
+                                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                                <FontIcon Glyph="&#xE8B4;" FontSize="12" />
+                                                <TextBlock x:Name="ScaleModeButtonText" Text="" FontSize="11" />
+                                            </StackPanel>
+                                        </Button>
+                                        <TextBlock Text="{Binding Strings[ScaleModeHint]}" FontSize="10"
+                                                   TextWrapping="Wrap"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    </StackPanel>
+
+                                    <StackPanel x:Name="CenterPanel" Visibility="Collapsed" Spacing="4">
+                                        <Button HorizontalAlignment="Stretch" Margin="0,8,0,0"
+                                                Content="{Binding Strings[CenterOnCanvas]}"
+                                                Click="CenterCompletelyButton_Click"
+                                                AutomationProperties.Name="{Binding Strings[CenterOnCanvas]}"
+                                                ToolTipService.ToolTip="{Binding Strings[CenterOnCanvas]}" />
+                                        <Grid ColumnSpacing="8" Margin="0,4,0,0">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <Button Grid.Column="0" HorizontalAlignment="Stretch"
+                                                    Content="{Binding Strings[CenterHorizontalShort]}"
+                                                    Click="CenterHorizontallyButton_Click"
+                                                    AutomationProperties.Name="{Binding Strings[CenterHorizontally]}"
+                                                    ToolTipService.ToolTip="{Binding Strings[CenterHorizontally]}" />
+                                            <Button Grid.Column="1" HorizontalAlignment="Stretch"
+                                                    Content="{Binding Strings[CenterVerticalShort]}"
+                                                    Click="CenterVerticallyButton_Click"
+                                                    AutomationProperties.Name="{Binding Strings[CenterVertically]}"
+                                                    ToolTipService.ToolTip="{Binding Strings[CenterVertically]}" />
+                                        </Grid>
+                                    </StackPanel>
+                                </StackPanel>
+                            </ScrollViewer>
+                        </Border>
+                    </Grid>
+                </Grid>
+
+                <!-- ASSETS -->
+                <Grid x:Name="AssetsView" Visibility="Collapsed" Background="#1C1C20">
+                    <ScrollViewer VerticalScrollBarVisibility="Auto"
+                                  HorizontalScrollBarVisibility="Disabled">
+                        <StackPanel MaxWidth="900" HorizontalAlignment="Center" Margin="0,32,0,40"
+                                    Spacing="12">
+                            <TextBlock Text="{Binding Strings[AssetsTitle]}" FontSize="28"
+                                       FontWeight="SemiBold" />
+                            <TextBlock Text="{Binding Strings[AssetsDesc]}" FontSize="12"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                       TextWrapping="Wrap" />
+
+                            <TextBlock Text="{Binding Strings[FontsCategory]}" FontSize="18"
+                                       FontWeight="SemiBold" Margin="0,14,0,0" />
+                            <TextBlock Text="{Binding Strings[FontsDesc]}" FontSize="12"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                       TextWrapping="Wrap" />
+                            <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,4,0,0">
+                                <Button x:Name="AddFontButton" Click="AddFontButton_Click"
+                                        Content="{Binding Strings[AddFont]}" />
+                                <Button x:Name="OpenFontsFolderButton"
+                                        Click="OpenFontsFolderButton_Click"
+                                        Content="{Binding Strings[OpenFontsFolder]}" />
+                                 <Button x:Name="RefreshFontsButton"
+                                         Click="RefreshFontsButton_Click"
+                                         AutomationProperties.Name="{Binding Strings[RefreshFonts]}"
+                                         ToolTipService.ToolTip="{Binding Strings[RefreshFonts]}">
+                                     <FontIcon Glyph="&#xE72C;" FontSize="14" />
+                                 </Button>
+                            </StackPanel>
+
+                            <Border Padding="12" CornerRadius="6"
+                                    Background="{ThemeResource ControlFillColorDefaultBrush}"
+                                    BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                                    BorderThickness="1">
+                                <GridView x:Name="FontsGrid" SelectionMode="None" Padding="0"
+                                          ScrollViewer.VerticalScrollBarVisibility="Disabled"
+                                          SizeChanged="AssetGrid_SizeChanged">
+                                    <GridView.ItemsPanel>
+                                        <ItemsPanelTemplate>
+                                            <muxc:ItemsWrapGrid Orientation="Horizontal"
+                                                                MaximumRowsOrColumns="3" />
+                                        </ItemsPanelTemplate>
+                                    </GridView.ItemsPanel>
+                                    <GridView.ItemTemplate>
+                                        <DataTemplate>
+                                            <Border Padding="12" Margin="4" CornerRadius="6"
+                                                    Background="{ThemeResource ControlFillColorSecondaryBrush}"
+                                                    BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                                                    BorderThickness="1">
+                                                <Grid>
+                                                    <Grid.RowDefinitions>
+                                                        <RowDefinition Height="Auto" />
+                                                        <RowDefinition Height="Auto" />
+                                                        <RowDefinition Height="Auto" />
+                                                    </Grid.RowDefinitions>
+                                                    <TextBlock Text="{Binding Family}" FontSize="14"
+                                                               FontWeight="SemiBold"
+                                                               TextTrimming="CharacterEllipsis" />
+                                                    <TextBlock Grid.Row="1" Text="{Binding File}"
+                                                               FontSize="10" Margin="0,4,0,0"
+                                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                               TextTrimming="CharacterEllipsis" />
+                                                    <StackPanel Grid.Row="2" Orientation="Horizontal"
+                                                                Spacing="8" Margin="0,10,0,0">
+                                                        <Border x:Name="DefaultBadge" Padding="6,2"
+                                                                CornerRadius="4"
+                                                                Background="#2B3A55"
+                                                                Visibility="{Binding BadgeVisibility}">
+                                                            <TextBlock Text="{Binding BadgeText}"
+                                                                       FontSize="10" Foreground="#9CC6FF" />
+                                                        </Border>
+                                                        <Button Content="{Binding RemoveText}"
+                                                                Visibility="{Binding RemoveVisibility}"
+                                                                FontSize="10" Padding="6,2"
+                                                                Click="RemoveFont_Click"
+                                                                Tag="{Binding File}" />
+                                                    </StackPanel>
+                                                </Grid>
+                                            </Border>
+                                        </DataTemplate>
+                                    </GridView.ItemTemplate>
+                                </GridView>
+                            </Border>
+
+                            <TextBlock Text="{Binding Strings[ImagesCategory]}" FontSize="18"
+                                       FontWeight="SemiBold" Margin="0,14,0,0" />
+                            <TextBlock Text="{Binding Strings[ImagesDesc]}" FontSize="12"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                       TextWrapping="Wrap" />
+                            <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,4,0,0">
+                                <Button x:Name="AddImageButton" Click="AddImageButton_Click"
+                                        Content="{Binding Strings[AddImage]}" />
+                                <Button x:Name="OpenImagesFolderButton"
+                                        Click="OpenImagesFolderButton_Click"
+                                        Content="{Binding Strings[OpenImagesFolder]}" />
+                                 <Button x:Name="RefreshImagesButton"
+                                         Click="RefreshImagesButton_Click"
+                                         AutomationProperties.Name="{Binding Strings[RefreshImages]}"
+                                         ToolTipService.ToolTip="{Binding Strings[RefreshImages]}">
+                                     <FontIcon Glyph="&#xE72C;" FontSize="14" />
+                                 </Button>
+                            </StackPanel>
+                            <TextBlock x:Name="ImagesEmptyText"
+                                       Text="{Binding Strings[ImagesEmpty]}" FontSize="11"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                       TextWrapping="Wrap" />
+                            <Border Padding="12" CornerRadius="6"
+                                    Background="{ThemeResource ControlFillColorDefaultBrush}"
+                                    BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                                    BorderThickness="1">
+                                <GridView x:Name="ImagesGrid" SelectionMode="None" Padding="0"
+                                          ScrollViewer.VerticalScrollBarVisibility="Disabled"
+                                          SizeChanged="AssetGrid_SizeChanged">
+                                    <GridView.ItemsPanel>
+                                        <ItemsPanelTemplate>
+                                            <muxc:ItemsWrapGrid Orientation="Horizontal"
+                                                                MaximumRowsOrColumns="3" />
+                                        </ItemsPanelTemplate>
+                                    </GridView.ItemsPanel>
+                                    <GridView.ItemTemplate>
+                                        <DataTemplate>
+                                            <Border Padding="12" Margin="4" CornerRadius="6"
+                                                    Background="{ThemeResource ControlFillColorSecondaryBrush}"
+                                                    BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                                                    BorderThickness="1">
+                                                <Grid>
+                                                    <Grid.RowDefinitions>
+                                                        <RowDefinition Height="Auto" />
+                                                        <RowDefinition Height="Auto" />
+                                                        <RowDefinition Height="Auto" />
+                                                    </Grid.RowDefinitions>
+                                                    <TextBlock Text="{Binding File}" FontSize="13"
+                                                               FontWeight="SemiBold"
+                                                               TextTrimming="CharacterEllipsis" />
+                                                    <TextBlock Grid.Row="1" Text="{Binding Size}"
+                                                               FontSize="10" Margin="0,4,0,0"
+                                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                                    <Button Grid.Row="2" Content="{Binding RemoveText}"
+                                                            FontSize="10" Padding="6,2" Margin="0,10,0,0"
+                                                            Click="RemoveImage_Click"
+                                                            Tag="{Binding File}" />
+                                                </Grid>
+                                            </Border>
+                                        </DataTemplate>
+                                    </GridView.ItemTemplate>
+                                </GridView>
+                            </Border>
+                        </StackPanel>
+                    </ScrollViewer>
+                </Grid>
+
+                <!-- APP SETTINGS -->
+                <Grid x:Name="SettingsView" Visibility="Collapsed" Background="#1C1C20">
+                    <ScrollViewer VerticalScrollBarVisibility="Auto"
+                                  HorizontalScrollBarVisibility="Disabled">
+                        <StackPanel MaxWidth="760" HorizontalAlignment="Center" Margin="0,32,0,40"
+                                    Spacing="12">
+                            <TextBlock Text="{Binding Strings[AppSettingsTitle]}" FontSize="28"
+                                       FontWeight="SemiBold" />
+
+                            <Border Padding="20" CornerRadius="6"
+                                    Background="{ThemeResource ControlFillColorDefaultBrush}"
+                                    BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                                    BorderThickness="1">
+                                <StackPanel Spacing="8">
+                                    <TextBlock Text="{Binding Strings[LanguageLabel]}" FontSize="14"
+                                               FontWeight="SemiBold" />
+                                    <ComboBox x:Name="LanguageCombo" HorizontalAlignment="Left"
+                                              MinWidth="240" DisplayMemberPath="DisplayName"
+                                              SelectionChanged="LanguageCombo_SelectionChanged" />
+                                    <TextBlock Text="{Binding Strings[LanguageDesc]}" FontSize="11"
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                               TextWrapping="Wrap" />
+                                    <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,4,0,0">
+                                        <Button Content="{Binding Strings[OpenLanguagesFolder]}"
+                                                Click="OpenLanguagesFolderButton_Click" />
+                                        <Button Content="{Binding Strings[ReloadLanguages]}"
+                                                Click="ReloadLanguagesButton_Click" />
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
+
+                            <Border Padding="20" CornerRadius="6"
+                                    Background="{ThemeResource ControlFillColorDefaultBrush}"
+                                    BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                                    BorderThickness="1">
+                                <StackPanel Spacing="8">
+                                    <TextBlock Text="{Binding Strings[DefaultAuthorLabel]}" FontSize="14"
+                                               FontWeight="SemiBold" />
+                                    <TextBox x:Name="DefaultAuthorBox" HorizontalAlignment="Left"
+                                             MinWidth="360" TextChanged="DefaultAuthorBox_TextChanged" />
+                                    <TextBlock Text="{Binding Strings[DefaultAuthorDesc]}" FontSize="11"
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                               TextWrapping="Wrap" />
+                                </StackPanel>
+                            </Border>
+
+                            <Border Padding="20" CornerRadius="6"
+                                    Background="{ThemeResource ControlFillColorDefaultBrush}"
+                                    BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                                    BorderThickness="1">
+                                <StackPanel Spacing="8">
+                                    <TextBlock Text="{Binding Strings[ProjectsFolderLabel]}" FontSize="14"
+                                               FontWeight="SemiBold" />
+                                    <Grid ColumnSpacing="8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBox x:Name="ProjectsFolderBox" MinWidth="360"
+                                                 TextChanged="ProjectsFolderBox_TextChanged" />
+                                        <Button Grid.Column="1" Content="{Binding Strings[Browse]}"
+                                                Click="BrowseProjectsFolder_Click"
+                                                VerticalAlignment="Stretch" />
+                                    </Grid>
+                                    <TextBlock Text="{Binding Strings[ProjectsFolderDesc]}" FontSize="11"
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                               TextWrapping="Wrap" />
+                                </StackPanel>
+                            </Border>
+
+                            <Border Padding="20" CornerRadius="6"
+                                    Background="{ThemeResource ControlFillColorDefaultBrush}"
+                                    BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                                    BorderThickness="1">
+                                <StackPanel Spacing="8">
+                                    <TextBlock Text="{Binding Strings[BackgroundTitle]}" FontSize="14"
+                                               FontWeight="SemiBold" />
+                                    <CheckBox x:Name="StartWithWindowsCheck"
+                                              Content="{Binding Strings[StartWithWindows]}"
+                                              Click="StartWithWindowsCheck_Click" />
+                                     <Button HorizontalAlignment="Left"
+                                             Content="{Binding Strings[InstallElevatedAutostart]}"
+                                             Click="InstallAutostart_Click"
+                                             AutomationProperties.Name="{Binding Strings[InstallElevatedAutostart]}"
+                                             ToolTipService.ToolTip="{Binding Strings[InstallElevatedAutostartDesc]}" />
+                                     <TextBlock Text="{Binding Strings[InstallElevatedAutostartDesc]}" FontSize="10"
+                                                TextWrapping="Wrap"
+                                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    <CheckBox x:Name="BacklightOffCheck"
+                                              Content="{Binding Strings[BacklightOffOnExit]}"
+                                              Click="BacklightOffCheck_Click" />
+                                    <TextBlock Text="{Binding Strings[BacklightOffDesc]}" FontSize="10"
+                                               TextWrapping="Wrap"
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    <TextBlock Text="{Binding Strings[LiveIntervalLabel]}" FontSize="11"
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    <ComboBox x:Name="LiveIntervalCombo" HorizontalAlignment="Left"
+                                              MinWidth="160" SelectionChanged="LiveIntervalCombo_SelectionChanged">
+                                        <ComboBoxItem Tag="1000" Content="1 s" />
+                                        <ComboBoxItem Tag="2000" Content="2 s" />
+                                        <ComboBoxItem Tag="5000" Content="5 s" />
+                                    </ComboBox>
+                                    <TextBlock Text="{Binding Strings[LiveIntervalDesc]}" FontSize="11"
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                               TextWrapping="Wrap" />
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                    </ScrollViewer>
+                </Grid>
+            </Grid>
+        </muxc:NavigationView>
+
+        <!-- Bottom bar -->
+        <Border Grid.Row="2" Padding="12,8"
+                Background="{ThemeResource ControlFillColorDefaultBrush}"
+                BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
+                BorderThickness="0,1,0,0">
+            <Grid>
+                <TextBlock x:Name="ProjectNameText" Text="Home" FontWeight="SemiBold"
+                           VerticalAlignment="Center" />
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+                    <Button x:Name="SaveButton" Content="{Binding Strings[Save]}"
+                            Click="SaveButton_Click" IsEnabled="False" />
+                    <Button x:Name="SaveAsButton" Content="{Binding Strings[SaveAs]}"
+                            Click="SaveAsButton_Click" IsEnabled="False" />
+                    <Button x:Name="DeployButton" Click="DeployButton_Click" IsEnabled="False"
+                            Style="{ThemeResource AccentButtonStyle}" MinWidth="104" Padding="12,6">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <FontIcon Glyph="&#xE896;" FontSize="14" />
+                            <TextBlock Text="{Binding Strings[Deploy]}" />
+                        </StackPanel>
+                    </Button>
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <muxc:ContentDialog x:Name="NewProjectDialog"
+                            Title="{Binding Strings[NewProject]}"
+                            PrimaryButtonText="{Binding Strings[Create]}"
+                            CloseButtonText="{Binding Strings[Cancel]}"
+                            DefaultButton="Primary">
+            <ScrollViewer MaxHeight="420" VerticalScrollBarVisibility="Auto"
+                          HorizontalScrollBarVisibility="Disabled">
+                <StackPanel Spacing="10" MinWidth="320">
+                    <TextBlock Text="{Binding Strings[ProjectNameLabel]}" FontSize="12"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <TextBox x:Name="NewNameBox" PlaceholderText="{Binding Strings[NewProject]}" />
+                    <TextBlock Text="{Binding Strings[AuthorLabel]}" FontSize="12"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <TextBox x:Name="NewAuthorBox" />
+                    <TextBlock Text="{Binding Strings[DesignOrientationLabel]}" FontSize="12"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <ComboBox x:Name="NewOrientationCombo" SelectedIndex="0"
+                              HorizontalAlignment="Stretch">
+                        <ComboBoxItem Content="{Binding Strings[Portrait]}" />
+                        <ComboBoxItem Content="{Binding Strings[Landscape]}" />
+                    </ComboBox>
+                </StackPanel>
+            </ScrollViewer>
+        </muxc:ContentDialog>
+    </Grid>
+</Window>
