@@ -3,12 +3,16 @@
 //! the COM connection, sensor snapshot and push cadence.
 
 use serde::Serialize;
+use serde_json::Value;
+use std::fs;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::detect;
+use crate::dynamic::{DynamicConfig, ROTATION_MS};
 use crate::protocol::{Command, Screen};
 use crate::sensors::SensorHub;
 use crate::{render, DISPLAY_HEIGHT, DISPLAY_WIDTH};
@@ -92,6 +96,11 @@ struct State {
     brightness: i32,
     applied_brightness: i32,
     brightness_dirty: bool,
+    /// Optional DYNAMIC widget configuration and its 30 s page rotation state.
+    dynamic: Option<DynamicConfig>,
+    dynamic_page: usize,
+    dynamic_next_change_ms: u64,
+    dynamic_editing: bool,
     status: RuntimeStatus,
 }
 
@@ -132,6 +141,10 @@ impl RtsRuntime {
                 // Apply the default on the first iteration so the panel is
                 // awake before the startup Clear. C# may still override it.
                 brightness_dirty: true,
+                dynamic: None,
+                dynamic_page: 0,
+                dynamic_next_change_ms: 0,
+                dynamic_editing: false,
                 status: RuntimeStatus::default(),
             }),
             wake: Condvar::new(),
@@ -164,11 +177,31 @@ impl RtsRuntime {
     /// Renders from a saved file on every tick. Editing the app in memory does
     /// not change what the panel shows until those files are deployed again.
     pub fn set_project_file(&self, path: String, assets_dir: String) {
+        let dynamic_json = Path::new(&path)
+            .parent()
+            .map(|parent| parent.join("dynamic.json"))
+            .and_then(|file| fs::read_to_string(file).ok())
+            .unwrap_or_default();
+        let landscape = fs::read_to_string(&path).ok()
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            .and_then(|value| value.get("orientation").and_then(Value::as_str)
+                .map(|orientation| orientation == "landscape"))
+            .unwrap_or(true);
         let mut state = self.inner.state.lock().expect("runtime state poisoned");
         state.project = None;
         state.project_file = Some((path, assets_dir));
         state.status.project_loaded = true;
         state.force = true;
+        if dynamic_json.trim().is_empty() {
+            state.dynamic = None;
+            state.dynamic_page = 0;
+        } else if let Ok(mut config) = serde_json::from_str::<DynamicConfig>(&dynamic_json) {
+            config.normalize();
+            config.apply_orientation(landscape);
+            state.dynamic_page = config.first_non_empty();
+            state.dynamic = Some(config);
+            state.dynamic_next_change_ms = now_ms() + ROTATION_MS;
+        }
         drop(state);
         *self.inner.last_frame.lock().expect("runtime frame poisoned") = None;
         self.inner.wake.notify_all();
@@ -239,6 +272,71 @@ impl RtsRuntime {
             // worker can still see the previous (possibly Off) value.
         }
         self.inner.wake.notify_all();
+    }
+
+    /// Loads DYNAMIC configuration for the panel. `json` is `dynamic.json`
+    /// content; an empty string removes it.
+    pub fn set_dynamic(&self, json: &str) {
+        {
+            let mut state = self.inner.state.lock().expect("runtime state poisoned");
+            if json.trim().is_empty() {
+                state.dynamic = None;
+                state.dynamic_page = 0;
+            } else {
+                match serde_json::from_str::<DynamicConfig>(json) {
+                    Ok(mut config) => {
+                        config.normalize();
+                        state.dynamic_page = config.first_non_empty();
+                        state.dynamic = Some(config);
+                    }
+                    Err(_) => state.dynamic = None,
+                }
+            }
+            state.dynamic_next_change_ms = now_ms() + ROTATION_MS;
+            state.dynamic_editing = false;
+            state.force = true;
+        }
+        self.inner.wake.notify_all();
+    }
+
+    /// Forces a specific page and restarts the full 30 s countdown.
+    pub fn set_dynamic_page(&self, page: usize) {
+        {
+            let mut state = self.inner.state.lock().expect("runtime state poisoned");
+            if state.dynamic.is_none() { return; }
+            state.dynamic_page = page.min(crate::dynamic::PAGE_COUNT - 1);
+            state.dynamic_next_change_ms = now_ms() + ROTATION_MS;
+            state.force = true;
+        }
+        self.inner.wake.notify_all();
+    }
+
+    /// Pauses automatic page rotation while the DYNAMIC tab is edited.
+    pub fn set_dynamic_editing(&self, editing: bool) {
+        {
+            let mut state = self.inner.state.lock().expect("runtime state poisoned");
+            state.dynamic_editing = editing;
+            state.dynamic_next_change_ms = now_ms() + ROTATION_MS;
+        }
+        self.inner.wake.notify_all();
+    }
+
+    pub fn dynamic_state(&self) -> Value {
+        let state = self.inner.state.lock().expect("runtime state poisoned");
+        let pages = state.dynamic.as_ref().map(|config| {
+            config.pages.iter().map(|page| serde_json::json!({
+                "name": page.name,
+                "empty": page.elements.is_empty(),
+            })).collect::<Vec<_>>()
+        }).unwrap_or_default();
+        serde_json::json!({
+            "activePage": state.dynamic_page,
+            "nextChangeMs": state.dynamic_next_change_ms,
+            "rotationMs": ROTATION_MS,
+            "editing": state.dynamic_editing,
+            "loaded": state.dynamic.is_some(),
+            "pages": pages,
+        })
     }
 
     pub fn set_editing(&self, editing: bool) {
@@ -371,10 +469,27 @@ fn worker_loop(inner: Arc<Inner>) {
             *inner.last_frame.lock().expect("runtime frame poisoned") = None;
         }
 
+        let mut dynamic_rotated = false;
+        let now = now_ms();
+        {
+            let mut state = inner.state.lock().expect("runtime state poisoned");
+            if let Some(config) = state.dynamic.as_ref() {
+                if !state.dynamic_editing && now >= state.dynamic_next_change_ms {
+                    if let Some(next) = config.next_non_empty(state.dynamic_page) {
+                        state.dynamic_page = next;
+                    }
+                    state.dynamic_next_change_ms = now + ROTATION_MS;
+                    state.force = true;
+                    dynamic_rotated = true;
+                }
+            }
+        }
+
         let has_project = project.is_some() || project_file.is_some();
         // A forced refresh must still respect Paused: Deploy owns the only
         // explicit send while the editor is open.
-        let should_push = mode == RuntimeMode::Running && !editing && (force || has_project);
+        let should_push = mode == RuntimeMode::Running && !editing
+            && (force || dynamic_rotated || has_project);
         if should_push {
             let pushed = if let Some((json, assets)) = project {
                 tick(&inner, &json, &assets)
@@ -432,7 +547,14 @@ fn tick(inner: &Inner, json: &str, assets: &str) -> bool {
             state.status.sensor_ready = snapshot.values.values().any(|value| value.available);
         }
 
-        let frame = render::render_project_with_sensors(json, assets, Some(&snapshot))?;
+        let (dynamic, dynamic_page) = {
+            let state = inner.state.lock().expect("runtime state poisoned");
+            (state.dynamic.clone(), state.dynamic_page)
+        };
+        let frame = render::render_project_with_sensors_dynamic(
+            json, assets, Some(&snapshot),
+            dynamic.as_ref().map(|config| (config, dynamic_page)),
+        )?;
         let native = render::rotate_to_native(&frame)?;
         let mut previous = inner.last_frame.lock().expect("runtime frame poisoned");
         if previous.as_ref() == Some(&native) {

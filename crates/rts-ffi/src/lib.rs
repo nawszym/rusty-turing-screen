@@ -17,6 +17,12 @@ use serde_json::{json, Value};
 /// holding a widget never re-reads live sensors or chart history.
 static EDITOR_SNAPSHOT: OnceLock<RwLock<Option<rts_core::sensors::SensorSnapshot>>> = OnceLock::new();
 
+fn parse_dynamic(json: &str) -> Result<rts_core::dynamic::DynamicConfig> {
+    let mut config: rts_core::dynamic::DynamicConfig = serde_json::from_str(json)?;
+    config.normalize();
+    Ok(config)
+}
+
 unsafe fn read_input(ptr: *const c_char) -> String {
     if ptr.is_null() {
         String::new()
@@ -634,6 +640,197 @@ pub extern "C" fn rts_sensors_override(input: *const c_char) -> *mut c_char {
     respond(result)
 }
 
+#[no_mangle]
+pub extern "C" fn rts_dynamic_load(path: *const c_char) -> *mut c_char {
+    let result = (|| -> Result<Value> {
+        let path = unsafe { read_input(path) };
+        let config = rts_core::dynamic::DynamicConfig::load_or_default(Path::new(&path));
+        Ok(serde_json::to_value(config)?)
+    })();
+    respond(result)
+}
+
+/// Normalizes `dynamic.json` content and forces the full-canvas design space for
+/// the requested orientation (landscape 480x320, portrait 320x480).
+#[no_mangle]
+pub extern "C" fn rts_dynamic_prepare(
+    json_data: *const c_char,
+    landscape: bool,
+) -> *mut c_char {
+    let result = (|| -> Result<Value> {
+        let json_data = unsafe { read_input(json_data) };
+        let mut config = parse_dynamic(&json_data)?;
+        config.apply_orientation(landscape);
+        Ok(serde_json::to_value(config)?)
+    })();
+    respond(result)
+}
+
+#[no_mangle]
+pub extern "C" fn rts_dynamic_save(
+    path: *const c_char,
+    json_data: *const c_char,
+) -> *mut c_char {
+    let result = (|| -> Result<Value> {
+        let path = unsafe { read_input(path) };
+        let json_data = unsafe { read_input(json_data) };
+        let mut config: rts_core::dynamic::DynamicConfig = serde_json::from_str(&json_data)?;
+        config.normalize();
+        config.save(Path::new(&path)).map_err(anyhow::Error::msg)?;
+        Ok(json!({ "ok": true }))
+    })();
+    respond(result)
+}
+
+#[no_mangle]
+pub extern "C" fn rts_dynamic_add_element(
+    json_data: *const c_char,
+    kind: *const c_char,
+    page: i32,
+) -> *mut c_char {
+    let result = (|| -> Result<Value> {
+        let json_data = unsafe { read_input(json_data) };
+        let kind = unsafe { read_input(kind) };
+        if !rts_core::dynamic::INNER_KINDS.iter().any(|(id, _)| *id == kind) {
+            anyhow::bail!("unsupported dynamic element '{kind}'");
+        }
+        let mut config: rts_core::dynamic::DynamicConfig = serde_json::from_str(&json_data)?;
+        config.normalize();
+        let millis = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+        let count = config.pages.iter().map(|page| page.elements.len()).sum::<usize>();
+        let id = format!("dyn:{millis}:{count}");
+        let element = rts_core::dynamic::DynamicElement {
+            id: id.clone(),
+            kind: kind.clone(),
+            x: 8,
+            y: 8,
+            w: 96,
+            h: 20,
+            props: match kind.as_str() {
+                "text" => json!({ "text": "Text", "size": 16, "color": "#FFFFFF" }),
+                _ => json!({ "size": 16, "color": "#FFFFFF" }),
+            },
+        };
+        let page_index = (page.max(0) as usize).min(config.pages.len() - 1);
+        config.pages[page_index].elements.push(element);
+        Ok(json!({ "json": config, "id": id }))
+    })();
+    respond(result)
+}
+
+#[no_mangle]
+pub extern "C" fn rts_dynamic_set_element(
+    json_data: *const c_char,
+    id: *const c_char,
+    patch: *const c_char,
+) -> *mut c_char {
+    let result = (|| -> Result<Value> {
+        let json_data = unsafe { read_input(json_data) };
+        let id = unsafe { read_input(id) };
+        let patch: Value = serde_json::from_str(&unsafe { read_input(patch) })?;
+        let mut config: rts_core::dynamic::DynamicConfig = serde_json::from_str(&json_data)?;
+        config.normalize();
+        let mut found = false;
+        for page in &mut config.pages {
+            for element in &mut page.elements {
+                if element.id != id { continue; }
+                found = true;
+                for (key, value) in patch.as_object().ok_or_else(|| anyhow::anyhow!("patch must be an object"))? {
+                    match key.as_str() {
+                        "x" => element.x = value.as_i64().unwrap_or(element.x as i64) as i32,
+                        "y" => element.y = value.as_i64().unwrap_or(element.y as i64) as i32,
+                        "w" => element.w = value.as_u64().unwrap_or(element.w as u64) as u32,
+                        "h" => element.h = value.as_u64().unwrap_or(element.h as u64) as u32,
+                        "props" => {
+                            let mut props = element.props.as_object().cloned().unwrap_or_default();
+                            for (prop_key, prop_value) in value.as_object().ok_or_else(|| anyhow::anyhow!("props must be an object"))? {
+                                props.insert(prop_key.clone(), prop_value.clone());
+                            }
+                            element.props = Value::Object(props);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        if !found { anyhow::bail!("no dynamic element '{id}'"); }
+        Ok(json!({ "json": config }))
+    })();
+    respond(result)
+}
+
+#[no_mangle]
+pub extern "C" fn rts_dynamic_remove_element(
+    json_data: *const c_char,
+    id: *const c_char,
+) -> *mut c_char {
+    let result = (|| -> Result<Value> {
+        let json_data = unsafe { read_input(json_data) };
+        let id = unsafe { read_input(id) };
+        let mut config: rts_core::dynamic::DynamicConfig = serde_json::from_str(&json_data)?;
+        config.normalize();
+        for page in &mut config.pages {
+            page.elements.retain(|element| element.id != id);
+        }
+        Ok(json!({ "json": config }))
+    })();
+    respond(result)
+}
+
+#[no_mangle]
+pub extern "C" fn rts_dynamic_move_element(
+    json_data: *const c_char,
+    id: *const c_char,
+    delta: i32,
+) -> *mut c_char {
+    let result = (|| -> Result<Value> {
+        let json_data = unsafe { read_input(json_data) };
+        let id = unsafe { read_input(id) };
+        let mut config = parse_dynamic(&json_data)?;
+        let mut found = None;
+        for (page_index, page) in config.pages.iter().enumerate() {
+            if let Some(index) = page.elements.iter().position(|element| element.id == id) {
+                found = Some((page_index, index));
+                break;
+            }
+        }
+        if let Some((page_index, index)) = found {
+            let last = config.pages[page_index].elements.len().saturating_sub(1);
+            let target = (index as i32 + delta).clamp(0, last as i32) as usize;
+            let element = config.pages[page_index].elements.remove(index);
+            config.pages[page_index].elements.insert(target, element);
+        }
+        Ok(json!({ "json": config }))
+    })();
+    respond(result)
+}
+
+#[no_mangle]
+pub extern "C" fn rts_dynamic_state() -> *mut c_char {
+    respond(Ok(runtime().dynamic_state()))
+}
+
+#[no_mangle]
+pub extern "C" fn rts_dynamic_set_page(page: i32) -> *mut c_char {
+    runtime().set_dynamic_page(page.max(0) as usize);
+    respond(Ok(json!({ "ok": true })))
+}
+
+#[no_mangle]
+pub extern "C" fn rts_dynamic_set_editing(active: bool) -> *mut c_char {
+    runtime().set_dynamic_editing(active);
+    respond(Ok(json!({ "ok": true })))
+}
+
+#[no_mangle]
+pub extern "C" fn rts_dynamic_set_config(json_data: *const c_char) -> *mut c_char {
+    runtime().set_dynamic(&unsafe { read_input(json_data) });
+    respond(Ok(json!({ "ok": true })))
+}
+
 /// Freezes the current sensor snapshot for editor previews. Called when a
 /// project is opened or created; Deploy and the runtime keep using live data.
 #[no_mangle]
@@ -739,6 +936,64 @@ pub extern "C" fn rts_render_bgra_sensors(
 }
 
 #[no_mangle]
+pub extern "C" fn rts_render_bgra_dynamic(
+    json_data: *const c_char,
+    dynamic_json: *const c_char,
+    page: i32,
+    assets_dir: *const c_char,
+    out_ptr: *mut u8,
+    out_len: usize,
+) -> *mut c_char {
+    let result = (|| -> Result<Value> {
+        let json_data = unsafe { read_input(json_data) };
+        let dynamic = parse_dynamic(&unsafe { read_input(dynamic_json) })?;
+        let assets_dir = unsafe { read_input(assets_dir) };
+        let frame = rts_core::render::render_project_with_sensors_dynamic(
+            &json_data, &assets_dir, None,
+            Some((&dynamic, page.max(0) as usize)),
+        ).map_err(anyhow::Error::msg)?;
+        if out_ptr.is_null() { anyhow::bail!("null BGRA output buffer"); }
+        if out_len < frame.bgra.len() { anyhow::bail!("BGRA buffer too small"); }
+        unsafe { std::ptr::copy_nonoverlapping(frame.bgra.as_ptr(), out_ptr, frame.bgra.len()); }
+        Ok(json!({ "bytes": frame.bgra.len() }))
+    })();
+    respond(result)
+}
+
+#[no_mangle]
+pub extern "C" fn rts_render_bgra_sensors_dynamic(
+    json_data: *const c_char,
+    dynamic_json: *const c_char,
+    page: i32,
+    assets_dir: *const c_char,
+    out_ptr: *mut u8,
+    out_len: usize,
+) -> *mut c_char {
+    let result = (|| -> Result<Value> {
+        let json_data = unsafe { read_input(json_data) };
+        let dynamic = parse_dynamic(&unsafe { read_input(dynamic_json) })?;
+        let assets_dir = unsafe { read_input(assets_dir) };
+        let frozen = EDITOR_SNAPSHOT.get_or_init(|| RwLock::new(None))
+            .read()
+            .map_err(|_| anyhow::anyhow!("editor snapshot lock poisoned"))?;
+        let live;
+        let snapshot = match frozen.as_ref() {
+            Some(snapshot) => snapshot,
+            None => { live = sensor_hub().snapshot(); &live }
+        };
+        let frame = rts_core::render::render_project_with_sensors_dynamic(
+            &json_data, &assets_dir, Some(snapshot),
+            Some((&dynamic, page.max(0) as usize)),
+        ).map_err(anyhow::Error::msg)?;
+        if out_ptr.is_null() { anyhow::bail!("null BGRA output buffer"); }
+        if out_len < frame.bgra.len() { anyhow::bail!("BGRA buffer too small"); }
+        unsafe { std::ptr::copy_nonoverlapping(frame.bgra.as_ptr(), out_ptr, frame.bgra.len()); }
+        Ok(json!({ "bytes": frame.bgra.len(), "updated_ms": snapshot.updated_ms }))
+    })();
+    respond(result)
+}
+
+#[no_mangle]
 pub extern "C" fn rts_render_live(
     json_data: *const c_char,
     assets_dir: *const c_char,
@@ -791,6 +1046,36 @@ pub extern "C" fn rts_deploy(
             "logical": format!("{}x{}", frame.width, frame.height),
             "native": format!("{}x{}", rts_core::DISPLAY_WIDTH, rts_core::DISPLAY_HEIGHT),
         }))
+    })();
+    respond(result)
+}
+
+#[no_mangle]
+pub extern "C" fn rts_deploy_dynamic(
+    json_data: *const c_char,
+    dynamic_json: *const c_char,
+    page: i32,
+    assets_dir: *const c_char,
+) -> *mut c_char {
+    use rts_core::protocol::Screen;
+    let result = (|| -> Result<Value> {
+        let json_data = unsafe { read_input(json_data) };
+        let dynamic = parse_dynamic(&unsafe { read_input(dynamic_json) })?;
+        let assets_dir = unsafe { read_input(assets_dir) };
+        let snapshot = sensor_hub().snapshot();
+        let frame = rts_core::render::render_project_with_sensors_dynamic(
+            &json_data, &assets_dir, Some(&snapshot),
+            Some((&dynamic, page.max(0) as usize)),
+        ).map_err(anyhow::Error::msg)?;
+        let device = rts_core::detect()
+            .map_err(anyhow::Error::msg)?
+            .ok_or_else(|| anyhow::anyhow!("screen not found on any COM port"))?;
+        let screen = Screen::open(&device.port).map_err(anyhow::Error::msg)?;
+        let native = rts_core::render::rotate_to_native(&frame).map_err(anyhow::Error::msg)?;
+        screen.send_region(
+            0, 0, rts_core::DISPLAY_WIDTH as u16, rts_core::DISPLAY_HEIGHT as u16, &native,
+        ).map_err(anyhow::Error::msg)?;
+        Ok(json!({ "port": device.port, "bytes": native.len() * 2, "page": page.max(0) }))
     })();
     respond(result)
 }

@@ -10,11 +10,29 @@ use ab_glyph::{point, Font, FontArc, Glyph, PxScale, ScaleFont};
 use chrono::{DateTime, Local};
 use serde_json::Value;
 
+use crate::dynamic::{DynamicConfig, INNER_KINDS};
 use crate::project::{canvas_size, parse_hex_color, Project};
 use std::fs;
 use crate::protocol::rgb565;
 use crate::sensors::SensorSnapshot;
 use crate::{DISPLAY_HEIGHT, DISPLAY_WIDTH};
+
+/// Horizontal advance of `text` in pixels, including kerning. Alignment uses
+/// the same value so centred and right-aligned text matches the drawn glyphs.
+fn text_advance(font: &FontArc, size: f32, text: &str) -> f32 {
+    let scaled = font.as_scaled(PxScale::from(size.max(1.0)));
+    let mut advance = 0.0;
+    let mut previous = None;
+    for character in text.chars() {
+        let id = font.glyph_id(character);
+        if let Some(previous_id) = previous {
+            advance += scaled.kern(previous_id, id);
+        }
+        advance += scaled.h_advance(id);
+        previous = Some(id);
+    }
+    advance
+}
 
 /// Pixel buffer plus the exact frame handed to the transport.
 pub struct RenderResult {
@@ -46,10 +64,7 @@ pub fn text_frame_size(
     let scale = PxScale::from(font_size.max(1.0));
     let scaled = font.as_scaled(scale);
     let text = prop_str(&element.props, "text", "");
-    let advance: f32 = text
-        .chars()
-        .map(|character| scaled.h_advance(font.glyph_id(character)))
-        .sum();
+    let advance = text_advance(&font, font_size, &text);
     let height = scaled.ascent() - scaled.descent();
     let (canvas_w, canvas_h) = canvas_size(&project.orientation);
 
@@ -441,6 +456,82 @@ fn bound_value(props: &Value, key: &str, default: f32, snapshot: Option<&SensorS
     prop_f32(props, key, default)
 }
 
+/// Draws one page of the DYNAMIC widget. Inner elements are all text and are
+/// stored in design units; stretch uses independent X/Y factors with unchanged
+/// glyph sizes, scale uses one uniform factor for both positions and glyphs.
+fn draw_dynamic(
+    frame: &mut Framebuffer,
+    config: &DynamicConfig,
+    page_index: usize,
+    x: i32, y: i32, w: u32, h: u32,
+    snapshot: Option<&SensorSnapshot>,
+    assets_dir: &str,
+    fonts: &mut HashMap<String, FontArc>,
+) {
+    if config.is_page_empty(page_index) { return; }
+    let Some(page) = config.pages.get(page_index) else { return; };
+    let base_w = config.base_width.max(1) as f32;
+    let base_h = config.base_height.max(1) as f32;
+    let sx = w as f32 / base_w;
+    let sy = h as f32 / base_h;
+    let (fx, fy, content_scale, offset_x, offset_y) = if config.mode == "scale" {
+        let scale = sx.min(sy);
+        (scale, scale, scale,
+            (w as f32 - base_w * scale) / 2.0,
+            (h as f32 - base_h * scale) / 2.0)
+    } else {
+        (sx, sy, 1.0, 0.0, 0.0)
+    };
+
+    for element in &page.elements {
+        let px = x + (offset_x + element.x as f32 * fx).round() as i32;
+        let py = y + (offset_y + element.y as f32 * fy).round() as i32;
+        // The element box follows the widget frame; only the glyph size is
+        // kept in stretch mode. Using the unscaled box here would push
+        // centred and right-aligned text outside the widget.
+        let pw = (element.w as f32 * fx).round().max(1.0) as u32;
+        let ph = (element.h as f32 * fy).round().max(1.0) as u32;
+        let raw = if element.kind == "text" {
+            prop_str(&element.props, "text", "")
+        } else {
+            INNER_KINDS.iter()
+                .find(|(kind, _)| *kind == element.kind)
+                .map(|(_, placeholder)| (*placeholder).to_owned())
+                .unwrap_or_default()
+        };
+        if raw.is_empty() { continue; }
+        let text = resolve_text(&raw, snapshot);
+        let name = prop_str(&element.props, "font", "");
+        let path = font_path(assets_dir, &name);
+        let font = if let Some(font) = fonts.get(&name) {
+            font
+        } else {
+            let loaded = match cached_font(&path) {
+                Ok(font) => font,
+                Err(_) => continue,
+            };
+            fonts.entry(name.clone()).or_insert(loaded)
+        };
+        let color = prop_color(&element.props, "color", "#FFFFFF");
+        let size = (prop_f32(&element.props, "size", 16.0) * content_scale).max(1.0);
+        let scale = PxScale::from(size);
+        let scaled = font.as_scaled(scale);
+        let advance = text_advance(font, size, &text);
+        let draw_x = match prop_str(&element.props, "align", "left").as_str() {
+            "center" => px + ((pw as f32 - advance) / 2.0).round() as i32,
+            "right" => px + (pw as f32 - advance).round() as i32,
+            _ => px,
+        };
+        let line_height = scaled.ascent() - scaled.descent();
+        let draw_y = match prop_str(&element.props, "valign", "top").as_str() {
+            "center" => py + ((ph as f32 - line_height) / 2.0).round() as i32,
+            "bottom" => py + ph as i32 - line_height.round() as i32,
+            _ => py,
+        };
+        frame.text(font, &text, draw_x, draw_y, size, color);
+    }
+}
+
 /// Renders a project JSON document. `assets_dir` contains `Fonts/` and `Images/`.
 pub fn render_project(project_json: &str, assets_dir: &str) -> Result<RenderResult, String> {
     render_project_with_sensors(project_json, assets_dir, None)
@@ -451,6 +542,17 @@ pub fn render_project_with_sensors(
     project_json: &str,
     assets_dir: &str,
     snapshot: Option<&SensorSnapshot>,
+) -> Result<RenderResult, String> {
+    render_project_with_sensors_dynamic(project_json, assets_dir, snapshot, None)
+}
+
+/// Same as `render_project_with_sensors`, but draws the active DYNAMIC page
+/// when the project contains a `dynamic` element.
+pub fn render_project_with_sensors_dynamic(
+    project_json: &str,
+    assets_dir: &str,
+    snapshot: Option<&SensorSnapshot>,
+    dynamic: Option<(&DynamicConfig, usize)>,
 ) -> Result<RenderResult, String> {
     let project: Project = serde_json::from_str(project_json)
         .map_err(|error| format!("invalid project JSON: {error}"))?;
@@ -525,10 +627,7 @@ pub fn render_project_with_sensors(
                 // Match the WinUI preview: text is aligned inside the frame.
                 let scale = PxScale::from(size.max(1.0));
                 let scaled = font.as_scaled(scale);
-                let advance: f32 = text
-                    .chars()
-                    .map(|character| scaled.h_advance(font.glyph_id(character)))
-                    .sum();
+                let advance = text_advance(font, size, &text);
                 let draw_x = match prop_str(&element.props, "align", "left").as_str() {
                     "center" => x + ((w as f32 - advance) / 2.0).round() as i32,
                     "right" => x + (w as f32 - advance).round() as i32,
@@ -649,6 +748,14 @@ pub fn render_project_with_sensors(
                 if element.props.get("showYAxis").and_then(Value::as_bool).unwrap_or(true) {
                     frame.thick_line_coverage(
                         x, y, x, y + h as i32 - 1, axis_color, axis_width, axis_alpha,
+                    );
+                }
+            }
+            "dynamic" => {
+                if let Some((config, page)) = dynamic {
+                    draw_dynamic(
+                        &mut frame, config, page, x, y, w, h,
+                        snapshot, assets_dir, &mut fonts,
                     );
                 }
             }
@@ -820,6 +927,83 @@ mod tests {
             "CPU 42% now"
         );
         assert_eq!(resolve_text("CPU {cpu.usage}", None), "CPU {cpu.usage}");
+    }
+
+    #[test]
+    fn dynamic_widget_renders_only_its_active_nonempty_page() {
+        let project = r##"{
+            "schema_version": 1, "name": "DynamicTest", "author": "test",
+            "background": "#000000", "orientation": "portrait", "brightness": 80,
+            "elements": [{
+                "id": "dyn1", "type": "dynamic", "x": 0, "y": 0, "w": 160, "h": 120,
+                "z": 0, "visible": true, "props": { "file": "dynamic.json" }
+            }]
+        }"##;
+        let inner = |id: &str, text: &str, color: &str| -> crate::dynamic::DynamicElement {
+            crate::dynamic::DynamicElement {
+                id: id.to_owned(),
+                kind: "text".to_owned(),
+                x: 0, y: 0, w: 40, h: 20,
+                props: serde_json::json!({
+                    "text": text, "color": color, "size": 16
+                }),
+            }
+        };
+        let mut config = crate::dynamic::DynamicConfig::default();
+        config.pages[0].elements.push(inner("dyn:a", "AAA", "#FFFFFF"));
+        config.pages[2].elements.push(inner("dyn:c", "CCC", "#FF0000"));
+        let snapshot = SensorSnapshot::default();
+        let count = |page: usize, color: u16| -> usize {
+            let frame = render_project_with_sensors_dynamic(
+                project, &bundled_fonts_dir(), Some(&snapshot), Some((&config, page)),
+            ).unwrap();
+            frame.rgb565.iter().filter(|pixel| **pixel == color).count()
+        };
+        let background = render_project_with_sensors_dynamic(
+            project, &bundled_fonts_dir(), Some(&snapshot), None,
+        ).unwrap();
+        assert!(background.rgb565.iter().all(|pixel| *pixel == 0x0000));
+        let painted = |page: usize| background.rgb565.len() - count(page, 0x0000);
+        assert!(painted(0) > 0, "page 1 should draw text");
+        assert_eq!(painted(1), 0, "empty page should draw nothing");
+        assert!(painted(2) > 0, "page 3 should draw text");
+    }
+
+    #[test]
+    fn dynamic_stretch_alignment_stays_inside_the_widget_frame() {
+        let project = r##"{
+            "schema_version": 1, "name": "AlignTest", "author": "test",
+            "background": "#000000", "orientation": "landscape", "brightness": 80,
+            "elements": [{
+                "id": "dyn1", "type": "dynamic", "x": 100, "y": 100, "w": 200, "h": 100,
+                "z": 0, "visible": true, "props": { "file": "dynamic.json" }
+            }]
+        }"##;
+        let mut config = crate::dynamic::DynamicConfig::default();
+        config.base_width = 480;
+        config.base_height = 320;
+        config.pages[0].elements.push(crate::dynamic::DynamicElement {
+            id: "dyn:right".to_owned(),
+            kind: "text".to_owned(),
+            x: 300, y: 0, w: 100, h: 20,
+            props: serde_json::json!({
+                "text": "WWW", "color": "#FFFFFF", "size": 20,
+                "align": "right", "valign": "top"
+            }),
+        });
+        let frame = render_project_with_sensors_dynamic(
+            project, &bundled_fonts_dir(), None, Some((&config, 0)),
+        ).unwrap();
+        let max_x = frame.rgb565.iter().enumerate()
+            .filter(|(_, pixel)| **pixel != 0)
+            .map(|(index, _)| (index % frame.width as usize) as i32)
+            .max()
+            .unwrap_or(-1);
+        assert!(max_x >= 100, "right-aligned text should be drawn");
+        assert!(
+            max_x <= 300,
+            "right-aligned text must stay inside the widget frame, got {max_x}",
+        );
     }
 
     #[test]

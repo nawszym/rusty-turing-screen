@@ -17,6 +17,7 @@ pub const SCREEN_PID: u16 = 0x5722;
 pub const SCREEN_SERIAL: &str = "USB35INCHIPSV2";
 
 pub mod device;
+pub mod dynamic;
 pub mod fonts;
 pub mod geometry;
 pub mod images;

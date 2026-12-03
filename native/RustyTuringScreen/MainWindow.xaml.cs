@@ -161,6 +161,25 @@ public sealed class WidgetCatalogItem
     public string Glyph { get; set; } = "\uE8B2";
 }
 
+public sealed class DynamicElementRow
+{
+    public string Id { get; set; } = "";
+    public string Title { get; set; } = "";
+    public string Subtitle { get; set; } = "";
+    public bool CanMoveUp { get; set; }
+    public bool CanMoveDown { get; set; }
+    public string MoveUpText { get; set; } = "Move up";
+    public string MoveDownText { get; set; } = "Move down";
+    public string RemoveText { get; set; } = "Remove";
+}
+
+public sealed class DynamicCatalogItem
+{
+    public string Kind { get; set; } = "";
+    public string Title { get; set; } = "";
+    public string Description { get; set; } = "";
+}
+
 public sealed class ChartSensorChoice
 {
     public string Id { get; set; } = "";
@@ -193,6 +212,24 @@ internal sealed class FrameDragState
     public double Size { get; set; }
 }
 
+internal sealed class DynamicDragState
+{
+    public string Id { get; set; } = "";
+    public string Handle { get; set; } = "move";
+    public Point StartPointer { get; set; }
+    public int StartX { get; set; }
+    public int StartY { get; set; }
+    public int StartW { get; set; }
+    public int StartH { get; set; }
+    public double StartSize { get; set; }
+    public bool ScaleMode { get; set; }
+    public int X { get; set; }
+    public int Y { get; set; }
+    public int W { get; set; }
+    public int H { get; set; }
+    public double Size { get; set; }
+}
+
 public sealed partial class MainWindow : Window
 {
     private bool _initialized;
@@ -206,6 +243,23 @@ public sealed partial class MainWindow : Window
     private string _projectJson = "{}";
     private RecentProjectView? _selectedRecent;
     private string? _selectedLayerId;
+    private string _dynamicJson = "{}";
+    private string? _dynamicFile;
+    private int _dynamicPage;
+    private string? _selectedDynamicId;
+    private WriteableBitmap? _dynamicBitmap;
+    private byte[]? _dynamicBuffer;
+    private readonly DispatcherTimer _dynamicUiTimer;
+    private bool _loadingDynamic;
+    private bool _suppressDynamicMode;
+    private bool _refreshingDynamicList;
+    private readonly List<DynamicElementRow> _dynamicRows = new();
+    private readonly List<DynamicCatalogItem> _dynamicCatalog = new();
+    private DynamicDragState? _dynamicDrag;
+    private readonly List<Border> _dynamicHandles = new();
+    private readonly List<UIElement> _dynamicGuides = new();
+    private Border? _dynamicDragFrame;
+    private string? _dynamicScaleModeId;
     private string _currentView = "home";
     private bool _deployInProgress;
     private string? _activeDeployedFolder;
@@ -251,6 +305,8 @@ public sealed partial class MainWindow : Window
             _pendingPreviewJson = null;
             RefreshRenderImage(pending);
         };
+        _dynamicUiTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        _dynamicUiTimer.Tick += (_, _) => RefreshDynamicStatus();
 
         RootGrid.DataContext = App.Localization;
         NewProjectDialog.DataContext = App.Localization;
@@ -271,11 +327,13 @@ public sealed partial class MainWindow : Window
         StartFontWatcher();
         StartImageWatcher();
         BuildWidgetFlyout();
+        BuildDynamicFlyout();
         EditorCanvas.IsTabStop = true;
         EditorCanvas.UseSystemFocusVisuals = false;
         Closed += (_, _) =>
         {
             _renderTimer.Stop();
+            _dynamicUiTimer.Stop();
             _fontWatcher?.Dispose();
             _imageWatcher?.Dispose();
         };
@@ -672,6 +730,7 @@ public sealed partial class MainWindow : Window
         // Editor previews use one frozen snapshot: holding a widget must not
         // re-read live sensors or redraw charts from a changing history.
         RustNative.FreezeEditorSnapshot(out _);
+        LoadDynamicForProject();
         AppSettingsStore.SetActiveProject(file);
         UpdateTrayActiveProject();
         RefreshProjectGallery();
@@ -739,10 +798,30 @@ public sealed partial class MainWindow : Window
         OpenProjectFile(file.Path);
     }
 
+    private bool SaveDynamicForProject(string projectFile, out string? error)
+    {
+        error = null;
+        var element = FindDynamicElement();
+        if (element is null) return true;
+        var file = element.Value.TryGetProperty("props", out var props)
+            && props.TryGetProperty("file", out var value)
+            && value.ValueKind == JsonValueKind.String
+                ? value.GetString() ?? "dynamic.json" : "dynamic.json";
+        var directory = Path.GetDirectoryName(projectFile);
+        var path = string.IsNullOrEmpty(directory) ? file : Path.Combine(directory, file);
+        _dynamicFile = path;
+        return RustNative.DynamicSave(path, _dynamicJson, out error);
+    }
+
     private void SaveButton_Click(object sender, RoutedEventArgs e)
     {
         if (_projectFile is null) return;
         var saved = RustNative.SaveProject(_projectFile, _projectJson, out var error);
+        if (saved is not null && !SaveDynamicForProject(_projectFile, out var dynamicError))
+        {
+            ShowStatus(dynamicError ?? "Cannot save the DYNAMIC widget.", InfoBarSeverity.Error);
+            return;
+        }
         ShowStatus(saved is null
             ? error ?? "Cannot save the project."
             : $"Saved: {_projectName}",
@@ -768,6 +847,11 @@ public sealed partial class MainWindow : Window
             return;
         }
 
+        if (!SaveDynamicForProject(file.Path, out var dynamicError))
+        {
+            ShowStatus(dynamicError ?? "Cannot save the DYNAMIC widget.", InfoBarSeverity.Error);
+            return;
+        }
         OpenProjectFile(file.Path);
     }
 
@@ -861,6 +945,32 @@ public sealed partial class MainWindow : Window
                 }
 
                 File.WriteAllText(AppPaths.DeployedProjectFile, projectJson);
+                var deployedDynamic = Path.Combine(directory, "dynamic.json");
+                var hasDynamic = false;
+                using (var parsed = JsonDocument.Parse(projectJson))
+                {
+                    if (parsed.RootElement.TryGetProperty("elements", out var elements)
+                        && elements.ValueKind == JsonValueKind.Array)
+                        hasDynamic = elements.EnumerateArray().Any(element =>
+                            element.TryGetProperty("type", out var type)
+                            && type.ValueKind == JsonValueKind.String
+                            && type.GetString() == "dynamic");
+                }
+                string dynamicJson = "{}";
+                if (hasDynamic)
+                {
+                    var sourceDynamic = projectFile is null ? null
+                        : Path.Combine(Path.GetDirectoryName(projectFile) ?? "", "dynamic.json");
+                    dynamicJson = source is "editor" && _dynamicJson.Length > 2
+                        ? _dynamicJson
+                        : sourceDynamic is not null && File.Exists(sourceDynamic)
+                            ? File.ReadAllText(sourceDynamic) : "{}";
+                    File.WriteAllText(deployedDynamic, dynamicJson);
+                }
+                else if (File.Exists(deployedDynamic))
+                {
+                    File.Delete(deployedDynamic);
+                }
                 var manifest = new DeploymentManifest
                 {
                     Source = source,
@@ -881,7 +991,25 @@ public sealed partial class MainWindow : Window
                         AppPaths.DeployedProjectFile, _assetsDir, out var bindError))
                     return (false, "", bindError ?? "Cannot bind the deployed project.");
 
-                var deployed = RustNative.Deploy(projectJson, _assetsDir, out var deployError);
+                string? deployed;
+                string? deployError;
+                if (hasDynamic)
+                {
+                    var dynamicPage = _dynamicPage;
+                    var stateRaw = RustNative.DynamicState(out _);
+                    if (stateRaw is not null)
+                    {
+                        using var stateDocument = JsonDocument.Parse(stateRaw);
+                        if (stateDocument.RootElement.TryGetProperty("activePage", out var active))
+                            dynamicPage = active.GetInt32();
+                    }
+                    deployed = RustNative.DeployDynamic(
+                        projectJson, dynamicJson, dynamicPage, _assetsDir, out deployError);
+                }
+                else
+                {
+                    deployed = RustNative.Deploy(projectJson, _assetsDir, out deployError);
+                }
                 if (deployed is null)
                     return (false, "", deployError ?? "Deploy failed.");
 
@@ -928,6 +1056,7 @@ public sealed partial class MainWindow : Window
         DefaultAuthorBox.PlaceholderText = placeholder;
         NewAuthorBox.PlaceholderText = placeholder;
         PreviewGridToggle.Text = LocalizationService.Get("PreviewGrid");
+        DynamicGridToggle.Text = LocalizationService.Get("PreviewGrid");
     }
 
     private void UpdateEditorActions()
@@ -945,13 +1074,30 @@ public sealed partial class MainWindow : Window
         HomeView.Visibility = view == "home" ? Visibility.Visible : Visibility.Collapsed;
         EditorView.Visibility = view == "editor" ? Visibility.Visible : Visibility.Collapsed;
         AssetsView.Visibility = view == "assets" ? Visibility.Visible : Visibility.Collapsed;
+        DynamicView.Visibility = view == "dynamic" ? Visibility.Visible : Visibility.Collapsed;
         SettingsView.Visibility = view == "settings" ? Visibility.Visible : Visibility.Collapsed;
 
         if (!_navigating)
         {
             if (view == "home") NavView.SelectedItem = HomeNavItem;
             if (view == "editor") NavView.SelectedItem = EditorNavItem;
+            if (view == "dynamic" && HasDynamic) NavView.SelectedItem = DynamicNavItem;
             if (view == "assets") NavView.SelectedItem = AssetsNavItem;
+        }
+
+        if (view == "dynamic")
+        {
+            RustNative.DynamicSetEditing(true, out _);
+            _dynamicUiTimer.Start();
+            RefreshDynamicCanvasSize();
+            RefreshDynamicRender();
+            RefreshDynamicInspector();
+            RefreshDynamicStatus();
+        }
+        else
+        {
+            _dynamicUiTimer.Stop();
+            if (HasDynamic) RustNative.DynamicSetEditing(false, out _);
         }
         if (view != "settings") AppSettingsNavItem.IsSelected = false;
 
@@ -1347,6 +1493,1094 @@ public sealed partial class MainWindow : Window
         RefreshInspector();
     }
 
+    private JsonElement? FindDynamicElement()
+    {
+        using var document = JsonDocument.Parse(_projectJson);
+        if (!document.RootElement.TryGetProperty("elements", out var elements)
+            || elements.ValueKind != JsonValueKind.Array) return null;
+        foreach (var element in elements.EnumerateArray())
+        {
+            if (element.TryGetProperty("type", out var kind)
+                && kind.ValueKind == JsonValueKind.String
+                && kind.GetString() == "dynamic")
+                return element.Clone();
+        }
+        return null;
+    }
+
+    private bool HasDynamic => FindDynamicElement() is not null;
+
+    private bool ProjectIsLandscape()
+    {
+        using var document = JsonDocument.Parse(_projectJson);
+        var orientation = document.RootElement.TryGetProperty("orientation", out var value)
+            && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+        return orientation is "landscape" or "reverse_landscape";
+    }
+
+    private void LoadDynamicForProject()
+    {
+        var element = FindDynamicElement();
+        DynamicNavItem.Visibility = element is not null
+            ? Visibility.Visible : Visibility.Collapsed;
+        if (element is null)
+        {
+            _dynamicJson = "{}";
+            _dynamicFile = null;
+            _selectedDynamicId = null;
+            RustNative.DynamicSetConfig(_dynamicJson, out _);
+            if (_currentView == "dynamic") ShowView("editor");
+            return;
+        }
+
+        var file = element.Value.TryGetProperty("props", out var props)
+            && props.TryGetProperty("file", out var fileValue)
+            && fileValue.ValueKind == JsonValueKind.String
+                ? fileValue.GetString() ?? "dynamic.json" : "dynamic.json";
+        var projectDirectory = Path.GetDirectoryName(_projectFile);
+        _dynamicFile = string.IsNullOrEmpty(projectDirectory)
+            ? file : Path.Combine(projectDirectory, file);
+        var json = RustNative.DynamicLoad(_dynamicFile, out var error);
+        if (error is not null) ShowStatus(error, InfoBarSeverity.Error);
+        var prepared = RustNative.DynamicPrepare(json ?? "{}", ProjectIsLandscape(), out var prepareError);
+        if (prepareError is not null) ShowStatus(prepareError, InfoBarSeverity.Error);
+        _dynamicJson = prepared ?? json ?? "{}";
+        RustNative.DynamicSetConfig(_dynamicJson, out _);
+        // Each project owns its own dynamic.json, so start from that project's
+        // first non-empty page instead of carrying the previous page over.
+        _dynamicPage = FirstNonEmptyDynamicPage();
+        RustNative.DynamicSetPage(_dynamicPage, out _);
+        _selectedDynamicId = null;
+        RefreshDynamicCanvasSize();
+        RefreshDynamicInspector();
+        RefreshDynamicRender();
+        RefreshDynamicStatus();
+    }
+
+    private int FirstNonEmptyDynamicPage()
+    {
+        using var document = JsonDocument.Parse(_dynamicJson);
+        if (document.RootElement.TryGetProperty("pages", out var pages)
+            && pages.ValueKind == JsonValueKind.Array)
+        {
+            var index = 0;
+            foreach (var page in pages.EnumerateArray())
+            {
+                if (page.TryGetProperty("elements", out var elements)
+                    && elements.ValueKind == JsonValueKind.Array
+                    && elements.GetArrayLength() > 0) return index;
+                index++;
+            }
+        }
+        return 0;
+    }
+
+    private void ApplyDynamicJson(string json)
+    {
+        _dynamicJson = json;
+        RustNative.DynamicSetConfig(json, out _);
+        RustNative.DynamicSetPage(_dynamicPage, out _);
+        RefreshDynamicCanvasSize();
+        RefreshDynamicInspector();
+        RefreshDynamicRender();
+        RefreshDynamicStatus();
+        ScheduleRender();
+    }
+
+    private void RefreshDynamicStatus()
+    {
+        DynamicPageText.Text = $"Page {_dynamicPage + 1}/3";
+        if (!HasDynamic || _currentView != "dynamic") return;
+        var raw = RustNative.DynamicState(out _);
+        if (raw is null) return;
+        using var document = JsonDocument.Parse(raw);
+        var root = document.RootElement;
+        var page = root.TryGetProperty("activePage", out var activePage)
+            ? activePage.GetInt32() : 0;
+        if (page != _dynamicPage)
+        {
+            _dynamicPage = page;
+            RefreshDynamicRender();
+            RefreshDynamicInspector();
+            DynamicPageText.Text = $"Page {_dynamicPage + 1}/3";
+        }
+        var rotation = root.TryGetProperty("rotationMs", out var rotationMs)
+            ? rotationMs.GetInt64() : 30_000;
+        var editing = root.TryGetProperty("editing", out var editingValue)
+            && editingValue.ValueKind == JsonValueKind.True;
+        if (editing)
+        {
+            // The runtime freezes the page while the tab is open, so a running
+            // countdown would promise a change that never happens.
+            DynamicTimerText.Text = LocalizationService.Get("DynamicRotationPaused");
+            return;
+        }
+        var next = root.TryGetProperty("nextChangeMs", out var nextChange)
+            ? nextChange.GetInt64() : 0;
+        var seconds = Math.Max(0, (next - DateTimeOffset.Now.ToUnixTimeMilliseconds()) / 1000);
+        DynamicTimerText.Text = LocalizationService.Format(
+            "DynamicNextChange", seconds, rotation / 1000);
+    }
+
+    private void RefreshDynamicCanvasSize()
+    {
+        var (baseWidth, baseHeight) = DynamicBaseSize();
+        // The DYNAMIC artboard is the full logical canvas, so inner elements
+        // are edited at the same 1:1 resolution as the main editor.
+        DynamicCanvas.Width = baseWidth;
+        DynamicCanvas.Height = baseHeight;
+        DynamicXSlider.Maximum = baseWidth;
+        DynamicYSlider.Maximum = baseHeight;
+        DynamicWSlider.Maximum = baseWidth;
+        DynamicHSlider.Maximum = baseHeight;
+        DynamicSizeText.Text = $"{baseWidth} x {baseHeight}";
+        using var document = JsonDocument.Parse(_dynamicJson);
+        var mode = document.RootElement.TryGetProperty("mode", out var value)
+            && value.ValueKind == JsonValueKind.String ? value.GetString() : "stretch";
+        var index = mode == "scale" ? 1 : 0;
+        if (DynamicModeCombo.SelectedIndex != index)
+        {
+            _suppressDynamicMode = true;
+            try { DynamicModeCombo.SelectedIndex = index; }
+            finally { _suppressDynamicMode = false; }
+        }
+    }
+
+    /// <summary>
+    /// The DYNAMIC artboard is the same size as the logical project canvas, so
+    /// design coordinates map to the tab one-to-one. The widget frame on the
+    /// main canvas only controls where the finished design is displayed.
+    /// </summary>
+    private (double Fx, double Fy, double Ox, double Oy) DynamicTransform()
+        => (1, 1, 0, 0);
+
+    private (double X, double Y, double W, double H) DynamicDesignToScreen(
+        int x, int y, int w, int h)
+    {
+        var (fx, fy, ox, oy) = DynamicTransform();
+        return (ox + x * fx, oy + y * fy, w * fx, h * fy);
+    }
+
+    /// <summary>Converts a pointer delta in displayed pixels back to design units.</summary>
+    private (double Dx, double Dy) DynamicScreenDeltaToDesign(int dx, int dy)
+    {
+        var (fx, fy, _, _) = DynamicTransform();
+        return (dx / Math.Max(0.0001, fx), dy / Math.Max(0.0001, fy));
+    }
+
+    private void RefreshDynamicRender()
+    {
+        if (!HasDynamic || string.IsNullOrEmpty(_dynamicJson)) return;
+        var (canvasW, canvasH) = DynamicBaseSize();
+
+        // Render the page as if the DYNAMIC widget filled the whole logical
+        // canvas. The tab then shows design coordinates 1:1, exactly like the
+        // main editor, while the widget frame on the main canvas only decides
+        // where and how large that design appears in the deployed layout.
+        var designProject = DynamicDesignProjectJson();
+        if (_dynamicBuffer is null || _dynamicBuffer.Length != canvasW * canvasH * 4)
+            _dynamicBuffer = new byte[canvasW * canvasH * 4];
+        var hasPlaceholders = _projectJson.Contains("\"{")
+            || _dynamicJson.Contains("\"{");
+        var ok = hasPlaceholders
+            ? RustNative.RenderBgraSensorsDynamic(
+                designProject, _dynamicJson, _dynamicPage, _assetsDir,
+                _dynamicBuffer, out var error)
+            : RustNative.RenderBgraDynamic(
+                designProject, _dynamicJson, _dynamicPage, _assetsDir,
+                _dynamicBuffer, out error);
+        if (!ok)
+        {
+            if (error is not null) ShowStatus(error, InfoBarSeverity.Error);
+            return;
+        }
+
+        if (_dynamicBitmap is null
+            || _dynamicBitmap.PixelWidth != canvasW
+            || _dynamicBitmap.PixelHeight != canvasH)
+        {
+            _dynamicBitmap = new WriteableBitmap(canvasW, canvasH);
+            DynamicRenderImage.Source = _dynamicBitmap;
+        }
+        using var stream = _dynamicBitmap.PixelBuffer.AsStream();
+        stream.Seek(0, SeekOrigin.Begin);
+        stream.Write(_dynamicBuffer, 0, canvasW * canvasH * 4);
+        _dynamicBitmap.Invalidate();
+    }
+
+    /// <summary>
+    /// Copy of the project with the DYNAMIC widget expanded to the full logical
+    /// canvas, used only for the 1:1 design preview in the DYNAMIC tab.
+    /// </summary>
+    private string DynamicDesignProjectJson()
+    {
+        var (width, height) = DynamicBaseSize();
+        if (JsonNode.Parse(_projectJson) is not JsonObject node) return _projectJson;
+
+        // The tab is a dedicated artboard for the widget's own pages. Other
+        // project widgets must not bleed into it, so only the DYNAMIC element
+        // survives and it is expanded to the full logical canvas.
+        JsonObject? dynamic = null;
+        if (node["elements"] is JsonArray elements)
+        {
+            foreach (var item in elements)
+            {
+                if (item is not JsonObject element
+                    || element["type"] is not JsonValue type
+                    || !type.TryGetValue<string>(out var kind)
+                    || kind != "dynamic") continue;
+                element["x"] = 0;
+                element["y"] = 0;
+                element["w"] = width;
+                element["h"] = height;
+                dynamic = (JsonObject)element.DeepClone();
+                break;
+            }
+        }
+        if (dynamic is null) return _projectJson;
+        node["elements"] = new JsonArray(dynamic);
+        return node.ToJsonString();
+    }
+
+    private (int Width, int Height) DynamicBaseSize()
+        => ProjectIsLandscape() ? (480, 320) : (320, 480);
+
+    private JsonElement? FindDynamicSelected()
+    {
+        using var document = JsonDocument.Parse(_dynamicJson);
+        if (!document.RootElement.TryGetProperty("pages", out var pages)
+            || pages.ValueKind != JsonValueKind.Array
+            || _dynamicPage < 0 || _dynamicPage >= pages.GetArrayLength()) return null;
+        var page = pages[_dynamicPage];
+        if (!page.TryGetProperty("elements", out var elements)) return null;
+        foreach (var element in elements.EnumerateArray())
+            if (element.TryGetProperty("id", out var id)
+                && id.ValueKind == JsonValueKind.String
+                && id.GetString() == _selectedDynamicId)
+                return element.Clone();
+        return null;
+    }
+
+    private void RefreshDynamicList()
+    {
+        _refreshingDynamicList = true;
+        try
+        {
+            _dynamicRows.Clear();
+            using var document = JsonDocument.Parse(_dynamicJson);
+            if (document.RootElement.TryGetProperty("pages", out var pages)
+                && pages.ValueKind == JsonValueKind.Array
+                && _dynamicPage >= 0 && _dynamicPage < pages.GetArrayLength())
+            {
+                var page = pages[_dynamicPage];
+                if (page.TryGetProperty("elements", out var elements)
+                    && elements.ValueKind == JsonValueKind.Array)
+                {
+                    var count = elements.GetArrayLength();
+                    for (var index = 0; index < count; index++)
+                    {
+                        var element = elements[index];
+                        var id = element.TryGetProperty("id", out var idValue)
+                            && idValue.ValueKind == JsonValueKind.String
+                                ? idValue.GetString() ?? "" : "";
+                        var kind = element.TryGetProperty("type", out var kindValue)
+                            && kindValue.ValueKind == JsonValueKind.String
+                                ? kindValue.GetString() ?? "" : "";
+                        int Number(string name) => element.TryGetProperty(name, out var value)
+                            && value.ValueKind == JsonValueKind.Number ? value.GetInt32() : 0;
+                        _dynamicRows.Add(new DynamicElementRow
+                        {
+                            Id = id,
+                            Title = DynamicKindTitle(kind),
+                            Subtitle = $"{Number("x")}, {Number("y")} - {Number("w")}x{Number("h")}",
+                            CanMoveUp = index > 0,
+                            CanMoveDown = index < count - 1,
+                            MoveUpText = LocalizationService.Get("MoveUp"),
+                            MoveDownText = LocalizationService.Get("MoveDown"),
+                            RemoveText = LocalizationService.Get("Remove"),
+                        });
+                    }
+                }
+            }
+            DynamicElementsList.ItemsSource = _dynamicRows.ToList();
+            DynamicElementsList.SelectedItem = _dynamicRows.FirstOrDefault(
+                row => row.Id == _selectedDynamicId);
+            DynamicEmptyText.Visibility = _dynamicRows.Count == 0
+                ? Visibility.Visible : Visibility.Collapsed;
+        }
+        finally { _refreshingDynamicList = false; }
+    }
+
+    private void DynamicElementList_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_initialized || _refreshingDynamicList) return;
+        if (e.AddedItems.FirstOrDefault() is not DynamicElementRow row) return;
+        _selectedDynamicId = row.Id;
+        _dynamicScaleModeId = null;
+        RefreshDynamicInspector();
+    }
+
+    private void RefreshDynamicInspector()
+    {
+        RefreshDynamicList();
+        var element = FindDynamicSelected();
+        var hasSelection = element is not null;
+        DynamicInspectorTitle.Text = hasSelection
+            ? DynamicKindTitle(element!.Value.GetProperty("type").GetString() ?? "")
+            : LocalizationService.Get("NoSelection");
+        DynamicNoSelectionText.Visibility = hasSelection ? Visibility.Collapsed : Visibility.Visible;
+        DynamicTextSettingsPanel.Visibility = hasSelection ? Visibility.Visible : Visibility.Collapsed;
+        RefreshDynamicFrames();
+        RefreshDynamicHitTargets();
+        if (!hasSelection) return;
+
+        var data = element!.Value;
+        var kind = data.TryGetProperty("type", out var kindValue)
+            && kindValue.ValueKind == JsonValueKind.String ? kindValue.GetString() ?? "" : "";
+        _loadingDynamic = true;
+        try
+        {
+            var props = data.TryGetProperty("props", out var p) ? p : default;
+            DynamicTextInput.IsEnabled = kind == "text";
+            DynamicTextInput.Text = props.ValueKind == JsonValueKind.Object
+                && props.TryGetProperty("text", out var text)
+                && text.ValueKind == JsonValueKind.String
+                    ? text.GetString() ?? "" : kind == "text" ? "" : DynamicPlaceholder(kind);
+            var size = props.ValueKind == JsonValueKind.Object
+                && props.TryGetProperty("size", out var sizeValue)
+                && sizeValue.ValueKind == JsonValueKind.Number ? sizeValue.GetInt32() : 16;
+            DynamicSizeValue.Text = size.ToString();
+            DynamicSizeSlider.Value = Math.Clamp(size, 8, 160);
+            var colour = props.ValueKind == JsonValueKind.Object
+                && props.TryGetProperty("color", out var color)
+                && color.ValueKind == JsonValueKind.String
+                    ? color.GetString() ?? "#FFFFFF" : "#FFFFFF";
+            DynamicColorValue.Text = colour.ToUpperInvariant();
+            DynamicColorSwatch.Background = new SolidColorBrush(ParseColor(colour, 255));
+            var x = data.TryGetProperty("x", out var xv) && xv.ValueKind == JsonValueKind.Number ? xv.GetInt32() : 0;
+            var y = data.TryGetProperty("y", out var yv) && yv.ValueKind == JsonValueKind.Number ? yv.GetInt32() : 0;
+            var w = data.TryGetProperty("w", out var wv) && wv.ValueKind == JsonValueKind.Number ? wv.GetInt32() : 96;
+            var h = data.TryGetProperty("h", out var hv) && hv.ValueKind == JsonValueKind.Number ? hv.GetInt32() : 20;
+            DynamicXValue.Text = x.ToString();
+            DynamicYValue.Text = y.ToString();
+            DynamicXSlider.Value = Math.Clamp(x, 0, (int)DynamicXSlider.Maximum);
+            DynamicYSlider.Value = Math.Clamp(y, 0, (int)DynamicYSlider.Maximum);
+            DynamicWValue.Text = w.ToString();
+            DynamicHValue.Text = h.ToString();
+            DynamicWSlider.Value = Math.Clamp(w, 8, (int)DynamicWSlider.Maximum);
+            DynamicHSlider.Value = Math.Clamp(h, 8, (int)DynamicHSlider.Maximum);
+        }
+        finally { _loadingDynamic = false; }
+    }
+
+    private static string DynamicPlaceholder(string kind) => kind switch
+    {
+        "gpu.usage" => "{gpu0.usage}",
+        "gpu.temp" => "{gpu0.temp}",
+        "cpu.usage" => "{cpu.usage}",
+        "cpu.temp" => "{cpu.temp}",
+        "ram.used_pct" => "{ram.used_pct}",
+        _ => "Text",
+    };
+
+    private void BuildDynamicFlyout()
+    {
+        _dynamicCatalog.Clear();
+        foreach (var kind in new[] { "gpu.usage", "gpu.temp", "cpu.usage", "cpu.temp",
+                     "ram.used_pct", "text" })
+        {
+            _dynamicCatalog.Add(new DynamicCatalogItem
+            {
+                Kind = kind,
+                Title = DynamicKindTitle(kind),
+                Description = kind == "text"
+                    ? LocalizationService.Get("WidgetTextDesc")
+                    : LocalizationService.Get("DynamicSensorDesc"),
+            });
+        }
+        var template = (DataTemplate?)DynamicFlyoutRoot.Resources["DynamicFlyoutItemTemplate"];
+        var list = new ListView
+        {
+            SelectionMode = ListViewSelectionMode.Single,
+            Padding = new Thickness(0),
+            ItemTemplate = template,
+            ItemsSource = _dynamicCatalog.ToList(),
+        };
+        list.SelectionChanged += DynamicFlyoutList_SelectionChanged;
+        ScrollViewer.SetVerticalScrollBarVisibility(list, ScrollBarVisibility.Disabled);
+        DynamicFlyoutGroups.Children.Clear();
+        DynamicFlyoutGroups.Children.Add(new Expander
+        {
+            Header = new TextBlock
+            {
+                Text = LocalizationService.Get("DynamicWidgetGroup"),
+                FontSize = 13,
+                FontWeight = FontWeights.SemiBold,
+            },
+            Content = list,
+            IsExpanded = true,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+        });
+    }
+
+    private void FilterDynamicCatalog(string query)
+    {
+        var text = query.Trim();
+        var matches = _dynamicCatalog.Where(item => text.Length == 0
+            || item.Title.Contains(text, StringComparison.OrdinalIgnoreCase)
+            || item.Description.Contains(text, StringComparison.OrdinalIgnoreCase)
+            || item.Kind.Contains(text, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (DynamicFlyoutGroups.Children.FirstOrDefault() is Expander expander
+            && expander.Content is ListView list)
+        {
+            list.ItemsSource = matches;
+            expander.Visibility = matches.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        }
+        DynamicFlyoutEmpty.Visibility = matches.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void DynamicAddButton_Click(object sender, RoutedEventArgs e)
+    {
+        DynamicWidgetSearchBox.Text = "";
+        FilterDynamicCatalog("");
+    }
+
+    private void DynamicWidgetSearch_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (!_initialized) return;
+        FilterDynamicCatalog(DynamicWidgetSearchBox.Text);
+    }
+
+    private void DynamicFlyoutList_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_initialized || e.AddedItems.FirstOrDefault() is not DynamicCatalogItem item) return;
+        if (sender is ListView list) list.SelectedItem = null;
+        DynamicAddInnerElement(item.Kind);
+        DynamicAddFlyout.Hide();
+    }
+
+    private void DynamicAddInnerElement(string kind)
+    {
+        var added = RustNative.DynamicAddElement(_dynamicJson, kind, _dynamicPage, out var error);
+        if (added is null)
+        {
+            ShowStatus(error ?? "Cannot add the element.", InfoBarSeverity.Error);
+            return;
+        }
+        _selectedDynamicId = added.Value.Id;
+        _dynamicScaleModeId = null;
+        ApplyDynamicJson(added.Value.Json);
+    }
+
+    /// <summary>Blue outline for the selected inner element; red with corner
+    /// handles in scale mode. These are the same gestures as the main canvas.</summary>
+    private void RefreshDynamicFrames()
+    {
+        DynamicOutlineCanvas.Children.Clear();
+        _dynamicGuides.Clear();
+        _dynamicDragFrame = null;
+        _dynamicHandles.Clear();
+        if (_selectedDynamicId is null || !HasDynamic) return;
+        var row = _dynamicRows.FirstOrDefault(item => item.Id == _selectedDynamicId);
+        if (row is null) return;
+        var element = FindDynamicSelected();
+        if (element is null) return;
+        var data = element.Value;
+        var x = data.TryGetProperty("x", out var xv) && xv.ValueKind == JsonValueKind.Number ? xv.GetInt32() : 0;
+        var y = data.TryGetProperty("y", out var yv) && yv.ValueKind == JsonValueKind.Number ? yv.GetInt32() : 0;
+        var w = data.TryGetProperty("w", out var wv) && wv.ValueKind == JsonValueKind.Number ? wv.GetInt32() : 96;
+        var h = data.TryGetProperty("h", out var hv) && hv.ValueKind == JsonValueKind.Number ? hv.GetInt32() : 20;
+        var scaling = _dynamicScaleModeId == row.Id;
+        var brush = new SolidColorBrush(scaling
+            ? Color.FromArgb(255, 255, 59, 48)
+            : Color.FromArgb(255, 96, 205, 255));
+        var (frameX, frameY, frameW, frameH) = DynamicDesignToScreen(x, y, w, h);
+        var frame = new Border
+        {
+            Width = Math.Max(1, frameW),
+            Height = Math.Max(1, frameH),
+            Background = new SolidColorBrush(Color.FromArgb(0, 0, 0, 0)),
+            BorderBrush = brush,
+            BorderThickness = new Thickness(2),
+            Tag = row.Id,
+        };
+        Canvas.SetLeft(frame, frameX);
+        Canvas.SetTop(frame, frameY);
+        Canvas.SetZIndex(frame, 1);
+        frame.PointerPressed += DynamicOutline_PointerPressed;
+        DynamicOutlineCanvas.Children.Add(frame);
+        _dynamicDragFrame = frame;
+
+        foreach (var name in scaling
+                     ? new[] { "nw", "ne", "sw", "se" }
+                     : new[] { "nw", "n", "ne", "e", "se", "s", "sw", "w" })
+        {
+            var handle = new Border
+            {
+                Name = name,
+                Width = 10,
+                Height = 10,
+                Tag = row.Id,
+                Background = brush,
+                BorderBrush = new SolidColorBrush(Color.FromArgb(255, 32, 32, 40)),
+                BorderThickness = new Thickness(1),
+            };
+            Canvas.SetLeft(handle, frameX + (name.Contains('w') ? -5
+                : name.Contains('e') ? frameW - 5 : frameW / 2.0 - 5));
+            Canvas.SetTop(handle, frameY + (name.Contains('n') ? -5
+                : name.Contains('s') ? frameH - 5 : frameH / 2.0 - 5));
+            Canvas.SetZIndex(handle, 2);
+            handle.PointerPressed += DynamicOutline_PointerPressed;
+            DynamicOutlineCanvas.Children.Add(handle);
+            _dynamicHandles.Add(handle);
+        }
+    }
+
+    private void RefreshDynamicHitTargets()
+    {
+        DynamicHitCanvas.Children.Clear();
+        using var document = JsonDocument.Parse(_dynamicJson);
+        if (!document.RootElement.TryGetProperty("pages", out var pages)
+            || pages.ValueKind != JsonValueKind.Array
+            || _dynamicPage < 0 || _dynamicPage >= pages.GetArrayLength()) return;
+        var page = pages[_dynamicPage];
+        if (!page.TryGetProperty("elements", out var elements)
+            || elements.ValueKind != JsonValueKind.Array) return;
+        foreach (var element in elements.EnumerateArray())
+        {
+            var id = element.TryGetProperty("id", out var idValue)
+                && idValue.ValueKind == JsonValueKind.String ? idValue.GetString() ?? "" : "";
+            if (id.Length == 0) continue;
+            int Number(string name) => element.TryGetProperty(name, out var value)
+                && value.ValueKind == JsonValueKind.Number ? value.GetInt32() : 0;
+            var (targetX, targetY, targetW, targetH) = DynamicDesignToScreen(
+                Number("x"), Number("y"), Math.Max(1, Number("w")), Math.Max(1, Number("h")));
+            var target = new Border
+            {
+                Width = Math.Max(1, targetW),
+                Height = Math.Max(1, targetH),
+                Background = new SolidColorBrush(Color.FromArgb(0, 0, 0, 0)),
+                Tag = id,
+            };
+            Canvas.SetLeft(target, targetX);
+            Canvas.SetTop(target, targetY);
+            target.PointerPressed += DynamicHitCanvas_PointerPressed;
+            DynamicHitCanvas.Children.Add(target);
+        }
+    }
+
+    private void DynamicHitCanvas_PointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_initialized || sender is not FrameworkElement { Tag: string id }) return;
+        e.Handled = true;
+        SelectDynamicElement(id);
+    }
+
+    private void SelectDynamicElement(string id)
+    {
+        _selectedDynamicId = id;
+        _dynamicScaleModeId = null;
+        _refreshingDynamicList = true;
+        try
+        {
+            DynamicElementsList.SelectedItem = _dynamicRows.FirstOrDefault(row => row.Id == id);
+        }
+        finally { _refreshingDynamicList = false; }
+        RefreshDynamicInspector();
+    }
+
+    private void ClearDynamicSelection()
+    {
+        if (_selectedDynamicId is null) return;
+        _selectedDynamicId = null;
+        _dynamicScaleModeId = null;
+        _refreshingDynamicList = true;
+        try { DynamicElementsList.SelectedItem = null; }
+        finally { _refreshingDynamicList = false; }
+        RefreshDynamicInspector();
+    }
+
+    private void DynamicCanvas_PointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_initialized || e.Handled) return;
+        ClearDynamicSelection();
+    }
+
+    private void DynamicCanvas_DoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
+    {
+        if (!_initialized) return;
+        ClearDynamicSelection();
+    }
+
+    private void DynamicCanvas_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (!_initialized || _selectedDynamicId is null
+            || e.Key != Windows.System.VirtualKey.Delete) return;
+        e.Handled = true;
+        RemoveDynamicElement(_selectedDynamicId);
+    }
+
+    private void ClearDynamicGuides()
+    {
+        foreach (var line in _dynamicGuides) DynamicOutlineCanvas.Children.Remove(line);
+        _dynamicGuides.Clear();
+    }
+
+    private void UpdateDynamicGuides(int? guideX, int? guideY)
+    {
+        ClearDynamicGuides();
+        var brush = new SolidColorBrush(Color.FromArgb(255, 255, 59, 48));
+        if (guideX is int vertical)
+        {
+            var (screenX, _, _, _) = DynamicDesignToScreen(vertical, 0, 0, 0);
+            var line = new Microsoft.UI.Xaml.Shapes.Line
+            {
+                X1 = screenX, Y1 = 0, X2 = screenX, Y2 = DynamicCanvas.Height,
+                Stroke = brush, StrokeThickness = 1,
+                StrokeDashArray = new DoubleCollection { 4, 3 },
+            };
+            Canvas.SetZIndex(line, 0);
+            DynamicOutlineCanvas.Children.Add(line);
+            _dynamicGuides.Add(line);
+        }
+        if (guideY is int horizontal)
+        {
+            var (_, screenY, _, _) = DynamicDesignToScreen(0, horizontal, 0, 0);
+            var line = new Microsoft.UI.Xaml.Shapes.Line
+            {
+                X1 = 0, Y1 = screenY, X2 = DynamicCanvas.Width, Y2 = screenY,
+                Stroke = brush, StrokeThickness = 1,
+                StrokeDashArray = new DoubleCollection { 4, 3 },
+            };
+            Canvas.SetZIndex(line, 0);
+            DynamicOutlineCanvas.Children.Add(line);
+            _dynamicGuides.Add(line);
+        }
+    }
+
+    private void DynamicOutline_PointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_initialized || sender is not FrameworkElement element
+            || element.Tag is not string id) return;
+        e.Handled = true;
+        ClearDynamicGuides();
+        SelectDynamicElement(id);
+        var handle = element.Name is "nw" or "n" or "ne" or "e" or "se" or "s" or "sw" or "w"
+            ? element.Name : "move";
+        var now = Environment.TickCount64;
+        if (_lastDynamicPressId == id && now - _lastDynamicPressAt < 450)
+        {
+            _lastDynamicPressAt = 0;
+            _dynamicScaleModeId = _dynamicScaleModeId == id ? null : id;
+            RefreshDynamicFrames();
+            ShowStatus(LocalizationService.Get(_dynamicScaleModeId is null
+                ? "ScaleModeOff" : "ScaleModeOn"));
+            return;
+        }
+        _lastDynamicPressId = id;
+        _lastDynamicPressAt = now;
+        var data = FindDynamicSelected();
+        if (data is null) return;
+        var value = data.Value;
+        int Number(string name, int fallback) => value.TryGetProperty(name, out var number)
+            && number.ValueKind == JsonValueKind.Number ? number.GetInt32() : fallback;
+        var props = value.TryGetProperty("props", out var p) ? p : default;
+        var size = props.ValueKind == JsonValueKind.Object
+            && props.TryGetProperty("size", out var sizeValue)
+            && sizeValue.ValueKind == JsonValueKind.Number ? sizeValue.GetInt32() : 16;
+        _dynamicDrag = new DynamicDragState
+        {
+            Id = id,
+            Handle = handle,
+            StartPointer = e.GetCurrentPoint(DynamicOutlineCanvas).Position,
+            StartX = Number("x", 0),
+            StartY = Number("y", 0),
+            StartW = Math.Max(1, Number("w", 96)),
+            StartH = Math.Max(1, Number("h", 20)),
+            StartSize = size,
+            ScaleMode = _dynamicScaleModeId == id,
+            X = Number("x", 0),
+            Y = Number("y", 0),
+            W = Math.Max(1, Number("w", 96)),
+            H = Math.Max(1, Number("h", 20)),
+            Size = size,
+        };
+        DynamicOutlineCanvas.CapturePointer(e.Pointer);
+    }
+
+    private string? _lastDynamicPressId;
+    private long _lastDynamicPressAt;
+
+    private bool DynamicGeometryFromRust(string handle, int dx, int dy,
+        out int x, out int y, out int w, out int h, out double size,
+        out int? guideX, out int? guideY)
+    {
+        x = y = 0;
+        w = h = 1;
+        size = 16;
+        guideX = guideY = null;
+        var (canvasWidth, canvasHeight) = DynamicBaseSize();
+        var (designDx, designDy) = DynamicScreenDeltaToDesign(dx, dy);
+        dx = (int)Math.Round(designDx);
+        dy = (int)Math.Round(designDy);
+        var alignX = new List<int> { 0, canvasWidth / 2, canvasWidth };
+        var alignY = new List<int> { 0, canvasHeight / 2, canvasHeight };
+        foreach (var row in _dynamicRows)
+        {
+            if (row.Id == _dynamicDrag!.Id) continue;
+            var data = FindDynamicElementData(row.Id);
+            if (data is null) continue;
+            var value = data.Value;
+            int Number(string name) => value.TryGetProperty(name, out var number)
+                && number.ValueKind == JsonValueKind.Number ? number.GetInt32() : 0;
+            var rx = Number("x");
+            var ry = Number("y");
+            var rw = Number("w");
+            var rh = Number("h");
+            alignX.Add(rx);
+            alignX.Add(rx + rw / 2);
+            alignX.Add(rx + rw);
+            alignY.Add(ry);
+            alignY.Add(ry + rh / 2);
+            alignY.Add(ry + rh);
+        }
+        var input = new
+        {
+            x = _dynamicDrag!.StartX,
+            y = _dynamicDrag.StartY,
+            w = (uint)Math.Max(1, _dynamicDrag.StartW),
+            h = (uint)Math.Max(1, _dynamicDrag.StartH),
+            dx,
+            dy,
+            handle,
+            grid = GridStep,
+            canvas_w = canvasWidth,
+            canvas_h = canvasHeight,
+            min_w = 8u,
+            min_h = 8u,
+            snap = DynamicGridToggle.IsChecked == true,
+            text_size = (uint)Math.Clamp((int)Math.Round(_dynamicDrag.StartSize), 8, 160),
+            auto_scale = false,
+            align_x = alignX,
+            align_y = alignY,
+            clamp_to_canvas = !_dynamicDrag.ScaleMode && _dynamicDrag.Handle != "move",
+        };
+        var raw = RustNative.FrameGeometry(JsonSerializer.Serialize(input), out _);
+        if (raw is null) return false;
+        using var document = JsonDocument.Parse(raw);
+        var root = document.RootElement;
+        x = root.GetProperty("x").GetInt32();
+        y = root.GetProperty("y").GetInt32();
+        w = (int)root.GetProperty("w").GetUInt32();
+        h = (int)root.GetProperty("h").GetUInt32();
+        size = root.GetProperty("textSize").GetUInt32();
+        if (root.TryGetProperty("guideX", out var gx) && gx.ValueKind == JsonValueKind.Number)
+            guideX = gx.GetInt32();
+        if (root.TryGetProperty("guideY", out var gy) && gy.ValueKind == JsonValueKind.Number)
+            guideY = gy.GetInt32();
+        return true;
+    }
+
+    private JsonElement? FindDynamicElementData(string id)
+    {
+        using var document = JsonDocument.Parse(_dynamicJson);
+        if (!document.RootElement.TryGetProperty("pages", out var pages)
+            || pages.ValueKind != JsonValueKind.Array
+            || _dynamicPage < 0 || _dynamicPage >= pages.GetArrayLength()) return null;
+        var page = pages[_dynamicPage];
+        if (!page.TryGetProperty("elements", out var elements)) return null;
+        foreach (var element in elements.EnumerateArray())
+            if (element.TryGetProperty("id", out var value)
+                && value.ValueKind == JsonValueKind.String
+                && value.GetString() == id) return element.Clone();
+        return null;
+    }
+
+    private void ApplyDynamicDragVisuals()
+    {
+        if (_dynamicDrag is null) return;
+        var (screenX, screenY, screenW, screenH) = DynamicDesignToScreen(
+            _dynamicDrag.X, _dynamicDrag.Y, _dynamicDrag.W, _dynamicDrag.H);
+        if (_dynamicDragFrame is not null)
+        {
+            _dynamicDragFrame.Width = Math.Max(1, screenW);
+            _dynamicDragFrame.Height = Math.Max(1, screenH);
+            Canvas.SetLeft(_dynamicDragFrame, screenX);
+            Canvas.SetTop(_dynamicDragFrame, screenY);
+        }
+        foreach (var handle in _dynamicHandles)
+        {
+            var left = screenX + (handle.Name.Contains('w') ? -5
+                : handle.Name.Contains('e') ? screenW - 5 : screenW / 2.0 - 5);
+            var top = screenY + (handle.Name.Contains('n') ? -5
+                : handle.Name.Contains('s') ? screenH - 5 : screenH / 2.0 - 5);
+            Canvas.SetLeft(handle, left);
+            Canvas.SetTop(handle, top);
+        }
+    }
+
+    private void DynamicOutline_PointerMoved(object sender, PointerRoutedEventArgs e)
+    {
+        if (_dynamicDrag is null) return;
+        var point = e.GetCurrentPoint(DynamicOutlineCanvas).Position;
+        var dx = (int)Math.Round(point.X - _dynamicDrag.StartPointer.X);
+        var dy = (int)Math.Round(point.Y - _dynamicDrag.StartPointer.Y);
+        int x, y, w, h;
+        double size;
+        int? guideX = null;
+        int? guideY = null;
+        if (_dynamicDrag.Handle != "move" && _dynamicDrag.ScaleMode)
+        {
+            var handle = _dynamicDrag.Handle;
+            var (designDx, designDy) = DynamicScreenDeltaToDesign(dx, dy);
+            var sx = (_dynamicDrag.StartW + (handle.Contains('e') ? designDx : -designDx))
+                / Math.Max(1, _dynamicDrag.StartW);
+            var sy = (_dynamicDrag.StartH + (handle.Contains('s') ? designDy : -designDy))
+                / Math.Max(1, _dynamicDrag.StartH);
+            var factor = Math.Abs(designDx * _dynamicDrag.StartH) >= Math.Abs(designDy * _dynamicDrag.StartW)
+                ? sx : sy;
+            factor = Math.Max(0.05, factor);
+            w = Math.Max(8, (int)Math.Round(_dynamicDrag.StartW * factor));
+            h = Math.Max(8, (int)Math.Round(_dynamicDrag.StartH * factor));
+            x = handle.Contains('w') ? _dynamicDrag.StartX + _dynamicDrag.StartW - w : _dynamicDrag.StartX;
+            y = handle.Contains('n') ? _dynamicDrag.StartY + _dynamicDrag.StartH - h : _dynamicDrag.StartY;
+            size = Math.Clamp(_dynamicDrag.StartSize * factor, 8, 160);
+        }
+        else if (!DynamicGeometryFromRust(_dynamicDrag.Handle, dx, dy, out x, out y, out w, out h,
+                     out size, out guideX, out guideY)) return;
+        UpdateDynamicGuides(guideX, guideY);
+        _dynamicDrag.X = x;
+        _dynamicDrag.Y = y;
+        _dynamicDrag.W = w;
+        _dynamicDrag.H = h;
+        _dynamicDrag.Size = size;
+        ApplyDynamicDragVisuals();
+        e.Handled = true;
+    }
+
+    private void DynamicOutline_PointerReleased(object sender, PointerRoutedEventArgs e)
+    {
+        if (_dynamicDrag is null) return;
+        var drag = _dynamicDrag;
+        _dynamicDrag = null;
+        ClearDynamicGuides();
+        DynamicOutlineCanvas.ReleasePointerCapture(e.Pointer);
+        if (drag.X == drag.StartX && drag.Y == drag.StartY
+            && drag.W == drag.StartW && drag.H == drag.StartH
+            && Math.Abs(drag.Size - drag.StartSize) < 0.01) return;
+        var patch = JsonSerializer.Serialize(new
+        {
+            x = drag.X,
+            y = drag.Y,
+            w = (uint)Math.Max(1, drag.W),
+            h = (uint)Math.Max(1, drag.H),
+            props = new { size = (int)Math.Clamp(Math.Round(drag.Size), 8, 160) },
+        });
+        var json = RustNative.DynamicSetElement(_dynamicJson, drag.Id, patch, out var error);
+        if (json is null)
+        {
+            if (error is not null) ShowStatus(error, InfoBarSeverity.Error);
+            return;
+        }
+        ApplyDynamicJson(json);
+    }
+
+    private void DynamicGridToggle_Click(object sender, RoutedEventArgs e)
+    {
+        DynamicGridCanvas.Children.Clear();
+        var visible = DynamicGridToggle.IsChecked == true;
+        DynamicGridCanvas.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        if (!visible) return;
+        var brush = new SolidColorBrush(Color.FromArgb(40, 255, 255, 255));
+        var (baseWidth, baseHeight) = DynamicBaseSize();
+        for (var x = 0; x <= baseWidth; x += GridStep)
+        {
+            var (screenX, _, _, _) = DynamicDesignToScreen(x, 0, 0, 0);
+            DynamicGridCanvas.Children.Add(new Microsoft.UI.Xaml.Shapes.Line
+            {
+                X1 = screenX, Y1 = 0, X2 = screenX, Y2 = DynamicCanvas.Height,
+                Stroke = brush, StrokeThickness = 1,
+            });
+        }
+        for (var y = 0; y <= baseHeight; y += GridStep)
+        {
+            var (_, screenY, _, _) = DynamicDesignToScreen(0, y, 0, 0);
+            DynamicGridCanvas.Children.Add(new Microsoft.UI.Xaml.Shapes.Line
+            {
+                X1 = 0, Y1 = screenY, X2 = DynamicCanvas.Width, Y2 = screenY,
+                Stroke = brush, StrokeThickness = 1,
+            });
+        }
+    }
+
+    private void DynamicMode_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_initialized || _loadingDynamic || _suppressDynamicMode
+            || DynamicModeCombo.SelectedItem is not ComboBoxItem item
+            || item.Tag is not string mode) return;
+        var node = System.Text.Json.Nodes.JsonNode.Parse(_dynamicJson)?.AsObject();
+        if (node is null) return;
+        node["mode"] = mode;
+        ApplyDynamicJson(node.ToJsonString());
+    }
+
+    private void DynamicSizeSlider_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
+    {
+        if (!_initialized || _loadingDynamic || sender is not Slider { Tag: string key }) return;
+        var patch = key == "size"
+            ? JsonSerializer.Serialize(new { props = new { size = (int)e.NewValue } })
+            : JsonSerializer.Serialize(new Dictionary<string, object> { [key] = (int)e.NewValue });
+        ApplyDynamicPatch(patch);
+    }
+
+    private void DynamicPositionSlider_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
+    {
+        if (!_initialized || _loadingDynamic || sender is not Slider { Tag: string key }) return;
+        ApplyDynamicPatch(JsonSerializer.Serialize(new Dictionary<string, object>
+            { [key] = (int)e.NewValue }));
+    }
+
+    private void DynamicAlign_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_initialized || sender is not Button { Tag: string tag }) return;
+        ApplyDynamicPatch(JsonSerializer.Serialize(new { props = new { align = tag } }));
+    }
+
+    private void DynamicVAlign_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_initialized || sender is not Button { Tag: string tag }) return;
+        ApplyDynamicPatch(JsonSerializer.Serialize(new { props = new { valign = tag } }));
+    }
+
+    private void DynamicLayerUp_Click(object sender, RoutedEventArgs e)
+        => MoveDynamicLayer(sender, -1);
+
+    private void DynamicLayerDown_Click(object sender, RoutedEventArgs e)
+        => MoveDynamicLayer(sender, 1);
+
+    private void MoveDynamicLayer(object sender, int delta)
+    {
+        if (!_initialized || sender is not Button { Tag: string id }) return;
+        var json = RustNative.DynamicMoveElement(_dynamicJson, id, delta, out var error);
+        if (json is null)
+        {
+            if (error is not null) ShowStatus(error, InfoBarSeverity.Error);
+            return;
+        }
+        ApplyDynamicJson(json);
+    }
+
+    private void DynamicLayerRemove_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: string id }) RemoveDynamicElement(id);
+    }
+
+    private void RemoveDynamicElement(string id)
+    {
+        var json = RustNative.DynamicRemoveElement(_dynamicJson, id, out var error);
+        if (json is null)
+        {
+            if (error is not null) ShowStatus(error, InfoBarSeverity.Error);
+            return;
+        }
+        if (_selectedDynamicId == id) _selectedDynamicId = null;
+        _dynamicScaleModeId = null;
+        ApplyDynamicJson(json);
+    }
+
+    private void DynamicPage_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_initialized || sender is not Button { Tag: string tag }
+            || !int.TryParse(tag, out var page)) return;
+        _dynamicPage = Math.Clamp(page, 0, 2);
+        RustNative.DynamicSetPage(_dynamicPage, out var error);
+        if (error is not null) ShowStatus(error, InfoBarSeverity.Error);
+        RefreshDynamicRender();
+        RefreshDynamicInspector();
+        RefreshDynamicStatus();
+    }
+
+    private void DynamicAdd_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_initialized || sender is not Button { Tag: string kind }) return;
+        var added = RustNative.DynamicAddElement(_dynamicJson, kind, _dynamicPage, out var error);
+        if (added is null)
+        {
+            ShowStatus(error ?? "Cannot add the element.", InfoBarSeverity.Error);
+            return;
+        }
+        _selectedDynamicId = added.Value.Id;
+        ApplyDynamicJson(added.Value.Json);
+    }
+
+    private void DynamicRemove_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_initialized || _selectedDynamicId is null) return;
+        RemoveDynamicElement(_selectedDynamicId);
+    }
+
+    private void DynamicText_Changed(object sender, TextChangedEventArgs e)
+    {
+        if (!_initialized || _loadingDynamic || _selectedDynamicId is null) return;
+        var patch = JsonSerializer.Serialize(
+            new { props = new Dictionary<string, object> { ["text"] = DynamicTextInput.Text ?? "" } });
+        ApplyDynamicPatch(patch);
+    }
+
+    private void DynamicNumber_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key != Windows.System.VirtualKey.Enter) return;
+        DynamicNumber_Commit(sender, new RoutedEventArgs());
+        e.Handled = true;
+    }
+
+    private void DynamicNumber_Commit(object sender, RoutedEventArgs e)
+    {
+        if (!_initialized || _loadingDynamic || _selectedDynamicId is null
+            || sender is not TextBox box || box.Tag is not string key) return;
+        if (!int.TryParse(box.Text.Trim(), out var value)) { RefreshDynamicInspector(); return; }
+        var patch = key == "size"
+            ? JsonSerializer.Serialize(new { props = new { size = Math.Clamp(value, 1, 160) } })
+            : key is "x" or "y" or "w" or "h"
+                ? JsonSerializer.Serialize(new Dictionary<string, object>
+                    { [key] = key is "w" or "h" ? Math.Max(1, value) : value })
+                : "{}";
+        if (patch != "{}") ApplyDynamicPatch(patch);
+    }
+
+    private void DynamicColor_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_initialized || _selectedDynamicId is null) return;
+        var element = FindDynamicSelected();
+        if (element is null) return;
+        var props = element.Value.GetProperty("props");
+        var hex = props.TryGetProperty("color", out var color) && color.ValueKind == JsonValueKind.String
+            ? color.GetString() ?? "#FFFFFF" : "#FFFFFF";
+        var picker = new ColorPicker { Color = ParseColor(hex, 255) };
+        picker.ColorChanged += (_, args) =>
+        {
+            if (_loadingDynamic || _selectedDynamicId is null) return;
+            var chosen = args.NewColor;
+            ApplyDynamicPatch(JsonSerializer.Serialize(new
+            {
+                props = new { color = $"#{chosen.R:X2}{chosen.G:X2}{chosen.B:X2}" }
+            }));
+        };
+        new Flyout { Content = picker }.ShowAt(DynamicColorButton);
+    }
+
+    private void ApplyDynamicPatch(string patch)
+    {
+        var json = RustNative.DynamicSetElement(_dynamicJson, _selectedDynamicId!, patch,
+            out var error);
+        if (json is null)
+        {
+            ShowStatus(error ?? "Cannot edit the element.", InfoBarSeverity.Error);
+            return;
+        }
+        ApplyDynamicJson(json);
+    }
+
     private void ApplyLayerProject(string? project, string? error, string success)
     {
         if (project is null)
@@ -1392,9 +2626,18 @@ public sealed partial class MainWindow : Window
         Canvas.SetTop(EditorRenderImage, 0);
 
         var json = previewJson ?? _projectJson;
-        var rendered = json.Contains("\"{")
-            ? RustNative.RenderBgraSensors(json, _assetsDir, _previewBuffer!, out var error)
-            : RustNative.RenderBgra(json, _assetsDir, _previewBuffer!, out error);
+        bool rendered;
+        string? error;
+        if (HasDynamic)
+            rendered = json.Contains("\"{") || _dynamicJson.Contains("\"{")
+                ? RustNative.RenderBgraSensorsDynamic(
+                    json, _dynamicJson, _dynamicPage, _assetsDir, _previewBuffer!, out error)
+                : RustNative.RenderBgraDynamic(
+                    json, _dynamicJson, _dynamicPage, _assetsDir, _previewBuffer!, out error);
+        else
+            rendered = json.Contains("\"{")
+                ? RustNative.RenderBgraSensors(json, _assetsDir, _previewBuffer!, out error)
+                : RustNative.RenderBgra(json, _assetsDir, _previewBuffer!, out error);
         if (!rendered)
         {
             if (error is not null) ShowStatus(error, InfoBarSeverity.Error);
@@ -1623,6 +2866,10 @@ public sealed partial class MainWindow : Window
     private void RemoveLayer_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button { Tag: string id }) return;
+        var dynamicElement = FindDynamicElement();
+        var wasDynamic = dynamicElement?.TryGetProperty("id", out var dynamicId) == true
+            && dynamicId.ValueKind == JsonValueKind.String
+            && dynamicId.GetString() == id;
         var project = RustNative.RemoveElement(_projectJson, id, out var error);
         if (project is not null && _selectedLayerId == id)
         {
@@ -1630,6 +2877,7 @@ public sealed partial class MainWindow : Window
             _scaleModeId = null;
         }
         ApplyLayerProject(project, error, LocalizationService.Get("LayerRemoved"));
+        if (wasDynamic && project is not null) LoadDynamicForProject();
     }
 
     // --- Add widget flyout (layout copied from Rusty-Watch) -------------------
@@ -1638,12 +2886,25 @@ public sealed partial class MainWindow : Window
         => string.Concat(value.Split('-').Select(part => part.Length == 0
             ? "" : char.ToUpperInvariant(part[0]) + part[1..]));
 
+    private static string DynamicKindTitle(string kind) => kind switch
+    {
+        "gpu.usage" => "GPU %",
+        "gpu.temp" => "GPU TEMP",
+        "cpu.usage" => "CPU %",
+        "cpu.temp" => "CPU TEMP",
+        "ram.used_pct" => "MEMORY %",
+        _ => "TEXT",
+    };
+
     private void BuildWidgetFlyout()
     {
         _widgetGroups.Clear();
         WidgetFlyoutGroups.Children.Clear();
         var catalog = RustNative.SupportedWidgetsList(out var error);
         if (error is not null) ShowStatus(error, InfoBarSeverity.Error);
+        // A project can own only one DYNAMIC widget, so the entry disappears
+        // as soon as that instance exists.
+        catalog = catalog.Where(widget => widget.Kind != "dynamic" || !HasDynamic).ToList();
         if (catalog.Count == 0) return;
 
         var template = (DataTemplate?)WidgetFlyoutRoot.Resources["WidgetFlyoutItemTemplate"];
@@ -1712,6 +2973,8 @@ public sealed partial class MainWindow : Window
 
     private void AddWidgetButton_Click(object sender, RoutedEventArgs e)
     {
+        // Rebuild so the DYNAMIC entry reflects the current project.
+        BuildWidgetFlyout();
         WidgetSearchBox.Text = "";
         FilterWidgetCatalog("");
     }
@@ -1733,6 +2996,11 @@ public sealed partial class MainWindow : Window
     private void AddWidget(string kind)
     {
         if (!_initialized || _projectFile is null) return;
+        if (kind == "dynamic" && HasDynamic)
+        {
+            ShowStatus("Only one DYNAMIC widget is allowed per project.", InfoBarSeverity.Warning);
+            return;
+        }
         var result = RustNative.AddElement(_projectJson, kind, out var error);
         if (result is null)
         {
@@ -1748,6 +3016,7 @@ public sealed partial class MainWindow : Window
         _selectedLayerId = result.Value.Id;
         _scaleModeId = null;
         ApplyProject(project);
+        if (kind == "dynamic") LoadDynamicForProject();
         ShowStatus(LocalizationService.Format("WidgetAdded", kind, result.Value.Id));
     }
 
@@ -2532,6 +3801,12 @@ public sealed partial class MainWindow : Window
             NavView.SelectedItem = HomeNavItem;
             return;
         }
+        if (tag == "dynamic" && !HasDynamic)
+        {
+            ShowStatus("Add the DYNAMIC widget first.", InfoBarSeverity.Warning);
+            NavView.SelectedItem = EditorNavItem;
+            return;
+        }
         _navigating = true;
         try
         {
@@ -2539,6 +3814,7 @@ public sealed partial class MainWindow : Window
             {
                 "home" => "home",
                 "editor" => "editor",
+                "dynamic" => HasDynamic ? "dynamic" : "editor",
                 "assets" => "assets",
                 _ => "home",
             });

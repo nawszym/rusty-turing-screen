@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### DYNAMIC widget
+
+- One DYNAMIC widget per project with three editable pages and 30-second
+  rotation on the panel. Empty pages are skipped, a manual page change restarts
+  the countdown and the tab pauses rotation while it is open.
+- Inner elements: `GPU %`, `GPU TEMP`, `CPU %`, `CPU TEMP`, `MEMORY %` and free
+  text, edited on a full-canvas artboard (480x320 / 320x480) that mirrors the
+  editor 1:1, including toolbar, Add widget flyout, gestures, layers and
+  inspector.
+- `stretch` fills the widget frame with independent X and Y factors and keeps
+  glyph sizes; `scale` keeps the aspect ratio, centres the design and scales
+  glyphs. Both keep centred and right-aligned text inside the frame.
+- Pages live in the project's own `dynamic.json`, copied by Deploy and Save as,
+  so projects stay self-contained.
+
 ## 1.0.0 - initial release
 
 First release. Repository history starts at this commit.

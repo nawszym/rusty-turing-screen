@@ -45,6 +45,47 @@ cached by file path and modification time so repeated editor renders do not
 re-parse the TTF. Images are composited with PNG alpha multiplied by the
 widget's own `props.alpha`. Charts take the last 20 samples from a 32-sample FIFO.
 
+## DYNAMIC widget
+
+`dynamic.rs` owns the model: `DynamicConfig` with exactly three `DynamicPage`s,
+each a list of `DynamicElement`s (`gpu.usage`, `gpu.temp`, `cpu.usage`,
+`cpu.temp`, `ram.used_pct`, `text`). `DynamicConfig::base_size(landscape)` is
+the full logical canvas, 480x320 or 320x480, and `apply_orientation()` forces
+that on load, so a `dynamic.json` written for an older 300x225 design space is
+upgraded in memory without losing element positions.
+
+The file lives next to `project.json`, so every project carries its own pages.
+`rts_dynamic_save` writes a temp file and renames it, and Deploy plus Save as
+copy `dynamic.json` with the project. A project without the file gets three
+empty pages; the file is created as soon as the first inner element exists.
+
+`render.rs::draw_dynamic` maps design coordinates into the widget frame:
+
+- `stretch` uses `sx = w / base_width`, `sy = h / base_height` for positions and
+  the element box, while glyph sizes stay unchanged.
+- `scale` uses `s = min(sx, sy)`, centres the design in the frame and scales
+  glyphs too.
+
+Both paths keep centred and right-aligned text inside the widget frame, which a
+renderer test covers.
+
+The runtime owns the page and the countdown: `set_dynamic_page` (manual change),
+`set_dynamic_editing` (tab opened or closed) and the tick loop, which advances
+to the next non-empty page every 30 seconds while not editing. A manual change
+and leaving the tab both reset `next_change_ms` to `now + 30_000`. All pages
+empty means no rotation and nothing drawn. The page and its timer live in Rust,
+so the WinUI tab only mirrors `rts_dynamic_state`.
+
+The DYNAMIC tab (`DynamicView`) mirrors `EditorView` one to one: same toolbar,
+same Add widget flyout with search and groups, same `Viewbox` artboard, same
+hit/outline/guide canvases and the same 320 px sidebar with a list plus
+inspector. The artboard is the full logical canvas and the tab renders the page
+as if the widget filled it, so inner coordinates are edited at 1:1 scale. The
+widget frame on the main canvas only decides where that design appears. The
+single-instance rule is enforced in `project.rs` and in the UI: once a DYNAMIC
+element exists, the Add widget entry is disabled and the tab always targets
+that element; removing it hides the tab and returns to the editor.
+
 ## Sensors
 
 `sensor_hub()` starts one background poller. Numeric values feed a per-sensor

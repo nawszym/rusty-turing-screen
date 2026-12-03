@@ -107,6 +107,13 @@
                         <FontIcon Glyph="&#xE8A9;" />
                     </muxc:NavigationViewItem.Icon>
                 </muxc:NavigationViewItem>
+                <muxc:NavigationViewItem x:Name="DynamicNavItem"
+                                         Content="{Binding Strings[Dynamic]}" Tag="dynamic"
+                                         Visibility="Collapsed">
+                    <muxc:NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE8A9;" />
+                    </muxc:NavigationViewItem.Icon>
+                </muxc:NavigationViewItem>
                 <muxc:NavigationViewItem x:Name="AssetsNavItem"
                                          Content="{Binding Strings[Assets]}" Tag="assets">
                     <muxc:NavigationViewItem.Icon>
@@ -1051,6 +1058,404 @@
                                                     AutomationProperties.Name="{Binding Strings[CenterVertically]}"
                                                     ToolTipService.ToolTip="{Binding Strings[CenterVertically]}" />
                                         </Grid>
+                                    </StackPanel>
+                                </StackPanel>
+                            </ScrollViewer>
+                        </Border>
+                    </Grid>
+                </Grid>
+
+                <!-- DYNAMIC: the same editor layout, working on the sub-canvas. -->
+                <Grid x:Name="DynamicView" Visibility="Collapsed" Background="#161619">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="40" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <Border Grid.Row="0" Padding="14,0"
+                            BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
+                            BorderThickness="0,0,0,1">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Orientation="Horizontal" Spacing="12"
+                                        VerticalAlignment="Center">
+                                <TextBlock Text="{Binding Strings[Preview]}" FontSize="12"
+                                           FontWeight="SemiBold" VerticalAlignment="Center" />
+                                <TextBlock x:Name="DynamicSizeText" Text="480 x 320" FontSize="11"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                           VerticalAlignment="Center" />
+                                <TextBlock x:Name="DynamicPageText" Text="Page 1/3" FontSize="11"
+                                           Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
+                                           VerticalAlignment="Center" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
+                                <Button x:Name="DynamicPreviewOptionsButton" VerticalAlignment="Center"
+                                        Padding="8,4"
+                                        AutomationProperties.Name="{Binding Strings[PreviewOptions]}">
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <FontIcon Glyph="&#xE712;" FontSize="12" />
+                                        <TextBlock Text="{Binding Strings[PreviewOptions]}" FontSize="12" />
+                                    </StackPanel>
+                                    <Button.Flyout>
+                                        <muxc:MenuFlyout Placement="Bottom">
+                                            <muxc:ToggleMenuFlyoutItem x:Name="DynamicGridToggle"
+                                                                       Click="DynamicGridToggle_Click" />
+                                        </muxc:MenuFlyout>
+                                    </Button.Flyout>
+                                </Button>
+                                <Button x:Name="DynamicAddButton" Click="DynamicAddButton_Click"
+                                        VerticalAlignment="Center" Padding="8,4"
+                                        AutomationProperties.Name="{Binding Strings[AddWidget]}">
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <FontIcon Glyph="&#xE710;" FontSize="12" />
+                                        <TextBlock Text="{Binding Strings[AddWidget]}" FontSize="12" />
+                                    </StackPanel>
+                                    <Button.Flyout>
+                                        <muxc:Flyout x:Name="DynamicAddFlyout" Placement="Bottom">
+                                            <StackPanel x:Name="DynamicFlyoutRoot" Width="320" Spacing="8">
+                                                <StackPanel.Resources>
+                                                    <DataTemplate x:Key="DynamicFlyoutItemTemplate">
+                                                        <Grid ColumnSpacing="10" Padding="6,8">
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="30" />
+                                                                <ColumnDefinition Width="*" />
+                                                            </Grid.ColumnDefinitions>
+                                                            <Border Width="30" Height="30" CornerRadius="6"
+                                                                    Background="{ThemeResource AccentFillColorDefaultBrush}">
+                                                                <FontIcon Glyph="&#xE8B2;" FontSize="14"
+                                                                          Foreground="White"
+                                                                          HorizontalAlignment="Center"
+                                                                          VerticalAlignment="Center" />
+                                                            </Border>
+                                                            <StackPanel Grid.Column="1" Spacing="2">
+                                                                <TextBlock Text="{Binding Title}" FontSize="12"
+                                                                           FontWeight="SemiBold" />
+                                                                <TextBlock Text="{Binding Description}" FontSize="10"
+                                                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                                           TextWrapping="Wrap" />
+                                                            </StackPanel>
+                                                        </Grid>
+                                                    </DataTemplate>
+                                                </StackPanel.Resources>
+                                                <TextBlock Text="{Binding Strings[AddWidget]}" FontSize="14"
+                                                           FontWeight="SemiBold" />
+                                                <TextBox x:Name="DynamicWidgetSearchBox"
+                                                         PlaceholderText="{Binding Strings[SearchWidgets]}"
+                                                         TextChanged="DynamicWidgetSearch_TextChanged" />
+                                                <ScrollViewer MaxHeight="260" VerticalScrollBarVisibility="Auto">
+                                                    <StackPanel x:Name="DynamicFlyoutGroups" Spacing="6" />
+                                                </ScrollViewer>
+                                                <TextBlock x:Name="DynamicFlyoutEmpty" Visibility="Collapsed"
+                                                           Text="{Binding Strings[NoWidgetsFound]}" FontSize="11"
+                                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                            </StackPanel>
+                                        </muxc:Flyout>
+                                    </Button.Flyout>
+                                </Button>
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+
+                    <Grid Grid.Row="1">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="320" />
+                        </Grid.ColumnDefinitions>
+
+                        <Viewbox Grid.Column="0" Stretch="Uniform" Margin="24">
+                            <Grid x:Name="DynamicCanvas" Width="480" Height="320"
+                                  Background="#000000"
+                                  DoubleTapped="DynamicCanvas_DoubleTapped"
+                                  PointerPressed="DynamicCanvas_PointerPressed"
+                                  KeyDown="DynamicCanvas_KeyDown">
+                                <Canvas x:Name="DynamicWidgetCanvas">
+                                    <Image x:Name="DynamicRenderImage" Stretch="Fill"
+                                           IsHitTestVisible="False" />
+                                </Canvas>
+                                <Canvas x:Name="DynamicGridCanvas" IsHitTestVisible="False"
+                                        Visibility="Collapsed" />
+                                <Canvas x:Name="DynamicHitCanvas"
+                                        PointerPressed="DynamicHitCanvas_PointerPressed" />
+                                <Canvas x:Name="DynamicOutlineCanvas"
+                                        PointerPressed="DynamicOutline_PointerPressed"
+                                        PointerMoved="DynamicOutline_PointerMoved"
+                                        PointerReleased="DynamicOutline_PointerReleased"
+                                        PointerCanceled="DynamicOutline_PointerReleased" />
+                            </Grid>
+                        </Viewbox>
+
+                        <!-- RIGHTSIDEBAR: pages, inner layers and inspector. -->
+                        <Border Grid.Column="1" Padding="16"
+                                BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
+                                BorderThickness="1,0,0,0" Background="#1C1C20">
+                            <ScrollViewer VerticalScrollBarVisibility="Auto"
+                                          HorizontalScrollBarVisibility="Disabled">
+                                <StackPanel Spacing="4" Margin="0,0,14,8">
+                                    <TextBlock Text="{Binding Strings[DynamicPagesTitle]}" FontSize="18"
+                                               FontWeight="SemiBold" />
+                                    <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,4,0,0">
+                                        <Button Tag="0" Width="44" Content="1" Click="DynamicPage_Click" />
+                                        <Button Tag="1" Width="44" Content="2" Click="DynamicPage_Click" />
+                                        <Button Tag="2" Width="44" Content="3" Click="DynamicPage_Click" />
+                                    </StackPanel>
+                                    <TextBlock x:Name="DynamicTimerText" FontSize="11" Margin="0,4,0,0"
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                               TextWrapping="Wrap" />
+                                    <StackPanel x:Name="DynamicTransformPanel" Spacing="4" Margin="0,12,0,0">
+                                        <TextBlock Text="{Binding Strings[DynamicTransformLabel]}" FontSize="11"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        <ComboBox x:Name="DynamicModeCombo" HorizontalAlignment="Stretch"
+                                                  SelectionChanged="DynamicMode_SelectionChanged">
+                                            <ComboBoxItem Content="Stretch" Tag="stretch" />
+                                            <ComboBoxItem Content="Scale" Tag="scale" />
+                                        </ComboBox>
+                                        <TextBlock Text="{Binding Strings[DynamicTransformHint]}" FontSize="10"
+                                                   TextWrapping="Wrap"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    </StackPanel>
+
+                                    <TextBlock Text="{Binding Strings[DynamicElementsTitle]}" FontSize="18"
+                                               FontWeight="SemiBold" Margin="0,16,0,0" />
+                                    <TextBlock Text="{Binding Strings[DynamicElementsDesc]}" FontSize="11"
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                               TextWrapping="Wrap" Margin="0,2,0,8" />
+                                    <TextBlock x:Name="DynamicEmptyText"
+                                               Text="{Binding Strings[NoLayers]}" FontSize="12"
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                               TextWrapping="Wrap" Padding="8,12" />
+                                    <Border Padding="6" CornerRadius="6"
+                                            Background="{ThemeResource ControlFillColorDefaultBrush}"
+                                            BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                                            BorderThickness="1">
+                                        <ListView x:Name="DynamicElementsList" SelectionMode="Single" Padding="0"
+                                                  ScrollViewer.VerticalScrollBarVisibility="Disabled"
+                                                  SelectionChanged="DynamicElementList_SelectionChanged">
+                                            <ListView.ItemContainerStyle>
+                                                <Style TargetType="ListViewItem">
+                                                    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                                    <Setter Property="MinHeight" Value="0" />
+                                                    <Setter Property="Padding" Value="0" />
+                                                </Style>
+                                            </ListView.ItemContainerStyle>
+                                            <ListView.ItemTemplate>
+                                                <DataTemplate>
+                                                    <Grid ColumnSpacing="4" Padding="6,5">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="20" />
+                                                            <ColumnDefinition Width="*" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <FontIcon Glyph="&#xE8B2;" FontSize="13"
+                                                                  Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                                  VerticalAlignment="Center" />
+                                                        <StackPanel Grid.Column="1" Spacing="1" MinWidth="0"
+                                                                    VerticalAlignment="Center">
+                                                            <TextBlock Text="{Binding Title}" FontSize="12"
+                                                                       FontWeight="SemiBold"
+                                                                       TextTrimming="CharacterEllipsis" />
+                                                            <TextBlock Text="{Binding Subtitle}" FontSize="10"
+                                                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                                       TextTrimming="CharacterEllipsis" />
+                                                        </StackPanel>
+                                                        <StackPanel Grid.Column="2" Orientation="Horizontal"
+                                                                    Spacing="2" VerticalAlignment="Center">
+                                                            <Button Tag="{Binding Id}" Padding="6,4" MinWidth="0"
+                                                                    Click="DynamicLayerUp_Click"
+                                                                    AutomationProperties.Name="{Binding MoveUpText}"
+                                                                    ToolTipService.ToolTip="{Binding MoveUpText}">
+                                                                <FontIcon Glyph="&#xE70E;" FontSize="11" />
+                                                            </Button>
+                                                            <Button Tag="{Binding Id}" Padding="6,4" MinWidth="0"
+                                                                    Click="DynamicLayerDown_Click"
+                                                                    AutomationProperties.Name="{Binding MoveDownText}"
+                                                                    ToolTipService.ToolTip="{Binding MoveDownText}">
+                                                                <FontIcon Glyph="&#xE70D;" FontSize="11" />
+                                                            </Button>
+                                                            <Button Tag="{Binding Id}" Padding="6,4" MinWidth="0"
+                                                                    Click="DynamicLayerRemove_Click"
+                                                                    AutomationProperties.Name="{Binding RemoveText}"
+                                                                    ToolTipService.ToolTip="{Binding RemoveText}">
+                                                                <FontIcon Glyph="&#xE74D;" FontSize="11" />
+                                                            </Button>
+                                                        </StackPanel>
+                                                    </Grid>
+                                                </DataTemplate>
+                                            </ListView.ItemTemplate>
+                                        </ListView>
+                                    </Border>
+
+                                    <TextBlock x:Name="DynamicInspectorTitle" Text="" FontSize="18"
+                                               FontWeight="SemiBold" Margin="0,16,0,0" />
+                                    <TextBlock x:Name="DynamicNoSelectionText"
+                                               Text="{Binding Strings[NoSelection]}" FontSize="11"
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                               TextWrapping="Wrap" />
+                                    <StackPanel x:Name="DynamicTextSettingsPanel" Visibility="Collapsed"
+                                                Spacing="4">
+                                        <TextBlock Text="{Binding Strings[TextContentLabel]}" FontSize="11"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        <TextBox x:Name="DynamicTextInput" HorizontalAlignment="Stretch"
+                                                 AcceptsReturn="False" TextWrapping="NoWrap"
+                                                 TextChanged="DynamicText_Changed" />
+                                        <TextBlock Text="{Binding Strings[DynamicSensorHint]}" FontSize="10"
+                                                   TextWrapping="Wrap"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        <TextBlock Text="{Binding Strings[FontSizeLabel]}" FontSize="11"
+                                                   Margin="0,12,0,4"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        <Grid ColumnSpacing="10">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="42" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <Border Height="28" CornerRadius="4"
+                                                    Background="{ThemeResource ControlFillColorDefaultBrush}"
+                                                    BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                                                    BorderThickness="1">
+                                                <TextBox x:Name="DynamicSizeValue" Text="16" Tag="size" FontSize="11"
+                                                         TextAlignment="Center" Width="42"
+                                                         Padding="0,2,0,0" BorderThickness="0"
+                                                         Background="Transparent"
+                                                         LostFocus="DynamicNumber_Commit"
+                                                         KeyDown="DynamicNumber_KeyDown"
+                                                         HorizontalAlignment="Center"
+                                                         VerticalAlignment="Center" />
+                                            </Border>
+                                            <Slider x:Name="DynamicSizeSlider" Grid.Column="1" Tag="size"
+                                                    Minimum="8" Maximum="160"
+                                                    ValueChanged="DynamicSizeSlider_ValueChanged" />
+                                        </Grid>
+                                        <TextBlock Text="{Binding Strings[Color]}" FontSize="11"
+                                                   Margin="0,12,0,4"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        <Button x:Name="DynamicColorButton" Click="DynamicColor_Click"
+                                                HorizontalContentAlignment="Left"
+                                                AutomationProperties.Name="{Binding Strings[ChooseColor]}">
+                                            <StackPanel Orientation="Horizontal" Spacing="10">
+                                                <Border x:Name="DynamicColorSwatch" Width="34" Height="18"
+                                                        CornerRadius="3" Background="White"
+                                                        BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                                                        BorderThickness="1" />
+                                                <TextBlock x:Name="DynamicColorValue" Text="#FFFFFF" FontSize="11"
+                                                           VerticalAlignment="Center" />
+                                            </StackPanel>
+                                        </Button>
+                                        <Grid ColumnSpacing="12" Margin="0,12,0,0">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Spacing="2">
+                                                <Grid>
+                                                    <TextBlock Text="{Binding Strings[PositionX]}" FontSize="11"
+                                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                               VerticalAlignment="Center" />
+                                                    <TextBlock x:Name="DynamicXValue" Text="0" FontSize="11"
+                                                               FontWeight="SemiBold" HorizontalAlignment="Right"
+                                                               VerticalAlignment="Center" />
+                                                </Grid>
+                                                <Slider x:Name="DynamicXSlider" Minimum="0" Maximum="160" Tag="x"
+                                                        ValueChanged="DynamicPositionSlider_ValueChanged" />
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="1" Spacing="2">
+                                                <Grid>
+                                                    <TextBlock Text="{Binding Strings[PositionY]}" FontSize="11"
+                                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                               VerticalAlignment="Center" />
+                                                    <TextBlock x:Name="DynamicYValue" Text="0" FontSize="11"
+                                                               FontWeight="SemiBold" HorizontalAlignment="Right"
+                                                               VerticalAlignment="Center" />
+                                                </Grid>
+                                                <Slider x:Name="DynamicYSlider" Minimum="0" Maximum="120" Tag="y"
+                                                        ValueChanged="DynamicPositionSlider_ValueChanged" />
+                                            </StackPanel>
+                                        </Grid>
+                                        <Grid ColumnSpacing="12" Margin="0,12,0,0">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Spacing="2">
+                                                <Grid>
+                                                    <TextBlock Text="{Binding Strings[ImageWidthLabel]}" FontSize="11"
+                                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                               VerticalAlignment="Center" />
+                                                    <TextBox x:Name="DynamicWValue" Text="96" Tag="w"
+                                                             TextAlignment="Right" Width="44" Padding="0,2,2,0"
+                                                             BorderThickness="0" Background="Transparent"
+                                                             LostFocus="DynamicNumber_Commit"
+                                                             KeyDown="DynamicNumber_KeyDown" FontSize="11"
+                                                             FontWeight="SemiBold" HorizontalAlignment="Right"
+                                                             VerticalAlignment="Center" />
+                                                </Grid>
+                                                <Slider x:Name="DynamicWSlider" Minimum="8" Maximum="160" Tag="w"
+                                                        ValueChanged="DynamicSizeSlider_ValueChanged" />
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="1" Spacing="2">
+                                                <Grid>
+                                                    <TextBlock Text="{Binding Strings[ImageHeightLabel]}" FontSize="11"
+                                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                               VerticalAlignment="Center" />
+                                                    <TextBox x:Name="DynamicHValue" Text="20" Tag="h"
+                                                             TextAlignment="Right" Width="44" Padding="0,2,2,0"
+                                                             BorderThickness="0" Background="Transparent"
+                                                             LostFocus="DynamicNumber_Commit"
+                                                             KeyDown="DynamicNumber_KeyDown" FontSize="11"
+                                                             FontWeight="SemiBold" HorizontalAlignment="Right"
+                                                             VerticalAlignment="Center" />
+                                                </Grid>
+                                                <Slider x:Name="DynamicHSlider" Minimum="8" Maximum="120" Tag="h"
+                                                        ValueChanged="DynamicSizeSlider_ValueChanged" />
+                                            </StackPanel>
+                                        </Grid>
+                                        <TextBlock Text="{Binding Strings[Alignment]}" FontSize="11"
+                                                   Margin="0,12,0,4"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        <StackPanel Orientation="Horizontal" Spacing="2" HorizontalAlignment="Left">
+                                            <Button Tag="left" Width="34" MinWidth="0" Padding="0"
+                                                    Click="DynamicAlign_Click"
+                                                    AutomationProperties.Name="{Binding Strings[AlignLeft]}"
+                                                    ToolTipService.ToolTip="{Binding Strings[AlignLeft]}">
+                                                <TextBlock Text="←" FontSize="18" FontFamily="Segoe UI" />
+                                            </Button>
+                                            <Button Tag="center" Width="34" MinWidth="0" Padding="0"
+                                                    Click="DynamicAlign_Click"
+                                                    AutomationProperties.Name="{Binding Strings[AlignCenter]}"
+                                                    ToolTipService.ToolTip="{Binding Strings[AlignCenter]}">
+                                                <TextBlock Text="●" FontSize="14" FontFamily="Segoe UI" />
+                                            </Button>
+                                            <Button Tag="right" Width="34" MinWidth="0" Padding="0"
+                                                    Click="DynamicAlign_Click"
+                                                    AutomationProperties.Name="{Binding Strings[AlignRight]}"
+                                                    ToolTipService.ToolTip="{Binding Strings[AlignRight]}">
+                                                <TextBlock Text="→" FontSize="18" FontFamily="Segoe UI" />
+                                            </Button>
+                                            <Rectangle Width="1" Height="20" Margin="2,0"
+                                                       VerticalAlignment="Center"
+                                                       Fill="{ThemeResource DividerStrokeColorDefaultBrush}" />
+                                            <Button Tag="top" Width="34" MinWidth="0" Padding="0"
+                                                    Click="DynamicVAlign_Click"
+                                                    AutomationProperties.Name="{Binding Strings[AlignTop]}"
+                                                    ToolTipService.ToolTip="{Binding Strings[AlignTop]}">
+                                                <TextBlock Text="↑" FontSize="18" FontFamily="Segoe UI" />
+                                            </Button>
+                                            <Button Tag="center" Width="34" MinWidth="0" Padding="0"
+                                                    Click="DynamicVAlign_Click"
+                                                    AutomationProperties.Name="{Binding Strings[AlignCenter]}"
+                                                    ToolTipService.ToolTip="{Binding Strings[AlignCenter]}">
+                                                <TextBlock Text="●" FontSize="14" FontFamily="Segoe UI" />
+                                            </Button>
+                                            <Button Tag="bottom" Width="34" MinWidth="0" Padding="0"
+                                                    Click="DynamicVAlign_Click"
+                                                    AutomationProperties.Name="{Binding Strings[AlignBottom]}"
+                                                    ToolTipService.ToolTip="{Binding Strings[AlignBottom]}">
+                                                <TextBlock Text="↓" FontSize="18" FontFamily="Segoe UI" />
+                                            </Button>
+                                        </StackPanel>
+                                        <Button Content="{Binding Strings[Remove]}" Click="DynamicRemove_Click"
+                                                Margin="0,12,0,0" HorizontalAlignment="Stretch" />
                                     </StackPanel>
                                 </StackPanel>
                             </ScrollViewer>

@@ -156,6 +156,10 @@ pub fn validate(project: &Project) -> Vec<String> {
         problems.push("background must be #RRGGBB".to_owned());
     }
 
+    if project.elements.iter().filter(|element| element.kind == "dynamic").count() > 1 {
+        problems.push("only one DYNAMIC widget is allowed per project".to_owned());
+    }
+
     // Elements may extend outside the canvas; Deploy clips them to the panel.
     let mut ids = std::collections::HashSet::new();
     for element in &project.elements {
@@ -181,6 +185,7 @@ fn default_props(kind: &str) -> Value {
             "auto_scale": false, "alpha": 255
         }),
         "image" => serde_json::json!({ "path": "", "fit": "contain", "alpha": 255 }),
+        "dynamic" => serde_json::json!({ "file": "dynamic.json" }),
         "rect" => serde_json::json!({ "color": "#000000" }),
         "line" => serde_json::json!({ "color": "#000000" }),
         "progress" => serde_json::json!({
@@ -208,6 +213,7 @@ fn default_size(kind: &str) -> (u32, u32) {
         "text" => (200, 40),
         "radial" => (120, 120),
         "linegraph" => (120, 120),
+        "dynamic" => (480, 320),
         "progress" => (200, 20),
         "line" => (100, 2),
         _ => (100, 100),
@@ -269,7 +275,13 @@ pub fn add_element(project: &mut Project, kind: &str) -> Result<String, String> 
         id = format!("{kind}{index}");
     }
     let element_kind = if sensor.is_some() { "text" } else { kind };
-    let (w, h) = default_size(element_kind);
+    let (w, h) = if element_kind == "dynamic" {
+        let landscape = matches!(
+            project.orientation.as_str(), "landscape" | "reverse_landscape");
+        crate::dynamic::DynamicConfig::base_size(landscape)
+    } else {
+        default_size(element_kind)
+    };
     let mut props = default_props(element_kind);
     if let Some(sensor) = sensor {
         props["text"] = serde_json::json!(format!("{{{sensor}}}"));
@@ -347,7 +359,7 @@ pub fn move_layer(project: &mut Project, id: &str, delta: i32) -> Result<(), Str
 }
 
 pub const SUPPORTED_KINDS: &[&str] = &[
-    "text", "image", "rect", "line", "progress", "radial", "linegraph",
+    "text", "image", "rect", "line", "progress", "radial", "linegraph", "dynamic",
     // Temporary no-op widget used to verify the editor/layer pipeline.
     "placeholder",
 ];
@@ -452,6 +464,11 @@ pub fn supported_widgets() -> Vec<SupportedWidget> {
         SupportedWidget {
             kind: "linegraph".to_owned(),
             category: "chart".to_owned(),
+            sensor: String::new(),
+        },
+        SupportedWidget {
+            kind: "dynamic".to_owned(),
+            category: "dynamic".to_owned(),
             sensor: String::new(),
         },
     ];
@@ -605,11 +622,11 @@ mod tests {
     #[test]
     fn sensor_widgets_are_text_widgets_bound_to_sensors() {
         let catalog = supported_widgets();
-        assert_eq!(catalog.len(), SENSOR_WIDGETS.len() + 3);
+        assert_eq!(catalog.len(), SENSOR_WIDGETS.len() + 4);
         assert_eq!(catalog[0].kind, "text");
         let categories: std::collections::HashSet<&str> =
             catalog.iter().map(|widget| widget.category.as_str()).collect();
-        assert_eq!(categories.len(), 11);
+        assert_eq!(categories.len(), 12);
 
         let mut project = Project::new("Sensors");
         let id = add_element(&mut project, "sensor-cpu-temp").expect("sensor widget added");

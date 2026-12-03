@@ -245,6 +245,79 @@ internal static class RustNative
         IntPtr buffer,
         int bufferLength);
 
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl, EntryPoint = "rts_dynamic_load")]
+    private static extern IntPtr DynamicLoad([MarshalAs(UnmanagedType.LPUTF8Str)] string path);
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl, EntryPoint = "rts_dynamic_prepare")]
+    private static extern IntPtr DynamicPrepareNative(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string json,
+        [MarshalAs(UnmanagedType.I1)] bool landscape);
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl, EntryPoint = "rts_dynamic_save")]
+    private static extern IntPtr DynamicSave(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string path,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string json);
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl, EntryPoint = "rts_dynamic_add_element")]
+    private static extern IntPtr DynamicAddElement(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string json,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string kind,
+        int page);
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl, EntryPoint = "rts_dynamic_set_element")]
+    private static extern IntPtr DynamicSetElement(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string json,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string id,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string patch);
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl, EntryPoint = "rts_dynamic_remove_element")]
+    private static extern IntPtr DynamicRemoveElement(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string json,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string id);
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl, EntryPoint = "rts_dynamic_move_element")]
+    private static extern IntPtr DynamicMoveElementNative(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string json,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string id,
+        int delta);
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl, EntryPoint = "rts_dynamic_state")]
+    private static extern IntPtr DynamicState();
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl, EntryPoint = "rts_dynamic_set_page")]
+    private static extern IntPtr DynamicSetPage(int page);
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl, EntryPoint = "rts_dynamic_set_editing")]
+    private static extern IntPtr DynamicSetEditing([MarshalAs(UnmanagedType.I1)] bool active);
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl, EntryPoint = "rts_dynamic_set_config")]
+    private static extern IntPtr DynamicSetConfig([MarshalAs(UnmanagedType.LPUTF8Str)] string json);
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl, EntryPoint = "rts_render_bgra_dynamic")]
+    private static extern IntPtr RenderBgraDynamicNative(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string jsonData,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string dynamicJson,
+        int page,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string assetsDir,
+        IntPtr buffer,
+        int bufferLength);
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl, EntryPoint = "rts_render_bgra_sensors_dynamic")]
+    private static extern IntPtr RenderBgraSensorsDynamicNative(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string jsonData,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string dynamicJson,
+        int page,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string assetsDir,
+        IntPtr buffer,
+        int bufferLength);
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl, EntryPoint = "rts_deploy_dynamic")]
+    private static extern IntPtr DeployDynamicNative(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string jsonData,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string dynamicJson,
+        int page,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string assetsDir);
+
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl, EntryPoint = "rts_editor_freeze_snapshot")]
     private static extern IntPtr EditorFreezeSnapshot();
 
@@ -552,4 +625,90 @@ internal static class RustNative
 
     public static string? Deploy(string json, string assetsDir, out string? error)
         => Call(() => Deploy(json, assetsDir), out error);
+
+    // --- DYNAMIC widget -----------------------------------------------------
+
+    public static string? DynamicLoad(string path, out string? error)
+        => Call(() => DynamicLoad(path), out error);
+
+    public static string? DynamicPrepare(string json, bool landscape, out string? error)
+        => Call(() => DynamicPrepareNative(json, landscape), out error);
+
+    public static bool DynamicSave(string path, string json, out string? error)
+        => Call(() => DynamicSave(path, json), out error) is not null;
+
+    public static (string Json, string Id)? DynamicAddElement(string json, string kind,
+        int page, out string? error)
+    {
+        var raw = Call(() => DynamicAddElement(json, kind, page), out error);
+        if (raw is null) return null;
+        using var document = JsonDocument.Parse(raw);
+        return (document.RootElement.GetProperty("json").GetRawText(),
+            document.RootElement.GetProperty("id").GetString() ?? "");
+    }
+
+    public static string? DynamicSetElement(string json, string id, string patch,
+        out string? error)
+    {
+        var raw = Call(() => DynamicSetElement(json, id, patch), out error);
+        if (raw is null) return null;
+        using var document = JsonDocument.Parse(raw);
+        return document.RootElement.GetProperty("json").GetRawText();
+    }
+
+    public static string? DynamicRemoveElement(string json, string id, out string? error)
+    {
+        var raw = Call(() => DynamicRemoveElement(json, id), out error);
+        if (raw is null) return null;
+        using var document = JsonDocument.Parse(raw);
+        return document.RootElement.GetProperty("json").GetRawText();
+    }
+
+    public static string? DynamicMoveElement(string json, string id, int delta, out string? error)
+    {
+        var raw = Call(() => DynamicMoveElementNative(json, id, delta), out error);
+        if (raw is null) return null;
+        using var document = JsonDocument.Parse(raw);
+        return document.RootElement.GetProperty("json").GetRawText();
+    }
+
+    public static string? DynamicState(out string? error)
+        => Call(DynamicState, out error);
+
+    public static bool DynamicSetPage(int page, out string? error)
+        => Call(() => DynamicSetPage(page), out error) is not null;
+
+    public static bool DynamicSetEditing(bool active, out string? error)
+        => Call(() => DynamicSetEditing(active), out error) is not null;
+
+    public static bool DynamicSetConfig(string json, out string? error)
+        => Call(() => DynamicSetConfig(json), out error) is not null;
+
+    public static bool RenderBgraDynamic(string json, string dynamicJson, int page,
+        string assetsDir, byte[] buffer, out string? error)
+    {
+        var handle = GCHandle.Alloc(buffer, GCHandleType.Pinned);
+        try
+        {
+            return Call(() => RenderBgraDynamicNative(json, dynamicJson, page, assetsDir,
+                handle.AddrOfPinnedObject(), buffer.Length), out error) is not null;
+        }
+        finally { handle.Free(); }
+    }
+
+    public static bool RenderBgraSensorsDynamic(string json, string dynamicJson, int page,
+        string assetsDir, byte[] buffer, out string? error)
+    {
+        var handle = GCHandle.Alloc(buffer, GCHandleType.Pinned);
+        try
+        {
+            return Call(() => RenderBgraSensorsDynamicNative(json, dynamicJson, page, assetsDir,
+                handle.AddrOfPinnedObject(), buffer.Length), out error) is not null;
+        }
+        finally { handle.Free(); }
+    }
+
+    public static string? DeployDynamic(string json, string dynamicJson, int page,
+        string assetsDir, out string? error)
+        => Call(() => DeployDynamicNative(json, dynamicJson, page, assetsDir), out error);
 }

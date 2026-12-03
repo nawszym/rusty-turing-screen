@@ -53,6 +53,20 @@ Widgets are added from **+ Add widget** on the preview bar.
 - **Image** — a picture from the shared `Images` store. `Keep proportions` letterboxes it; `Stretch` fills the frame. PNG alpha and per-widget opacity are honoured, with pixel W/H fields and centring.
 - **Chart** — a line chart of the last 20 readings from any numeric sensor. Percentage sensors use a fixed 0..100 Y scale; temperatures have a 100 floor; other metrics use a padded dynamic max. Axis and line colours, widths, W/H and centring are editable.
 - **Time / Date / CPU / GPU / Memory / Disk / Network / System** — text widgets pre-bound to a live sensor. The chart sensor picker uses the same friendly titles.
+- **DYNAMIC** - one rotating widget with three editable pages. Each page holds text or a sensor (`GPU %`, `GPU TEMP`, `CPU %`, `CPU TEMP`, `MEMORY %`). Only one DYNAMIC widget is allowed per project; it opens its own tab that mirrors the editor 1:1 at the full 480 × 320 or 320 × 480 canvas, and it stores its pages in a `dynamic.json` next to the project.
+
+## DYNAMIC pages
+
+The **DYNAMIC** tab appears in the sidebar as soon as a DYNAMIC widget exists and disappears with it. It is the same editor: the same toolbar, the same searchable Add widget flyout, the same artboard, gestures, layers list and inspector.
+
+- Three pages. Empty pages are skipped on the panel and draw nothing.
+- The panel rotates through the non-empty pages every 30 seconds. Pressing a page number switches immediately and restarts the countdown; opening the tab pauses the rotation and closing it restarts the countdown.
+- The design space is the whole canvas, so what you place is what you see. The widget frame on the main editor decides where the finished design appears:
+  - **Stretch** fills the frame, scaling X and Y independently and keeping glyph sizes.
+  - **Scale** keeps the design aspect ratio, centres it and scales everything, glyphs included.
+- Text alignment works in both axes: left, centre, right and top, middle, bottom.
+- Pages are per project: each project folder keeps its own `dynamic.json`, which Deploy and Save as copy along with `project.json`.
+
 
 ## Asset libraries
 

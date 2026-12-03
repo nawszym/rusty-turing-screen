@@ -22,6 +22,7 @@ GPL-3.0-or-later. Clean-room - never copy code from
 | `crates/rts-core/src/protocol.rs` | Rev A commands, transport, dirty regions |
 | `crates/rts-core/src/render.rs` | RGB565 framebuffer, primitives, project render, alpha |
 | `crates/rts-core/src/project.rs` | project JSON, validation, widget catalogue |
+| `crates/rts-core/src/dynamic.rs` | DYNAMIC model: 3 pages, full-canvas design space, rotation |
 | `crates/rts-core/src/sensors.rs` | snapshot, history, ADLX, sysinfo, overrides |
 | `crates/rts-core/src/runtime.rs` | single tick loop, COM, brightness, clean exit |
 | `crates/rts-core/src/geometry.rs` | gestures, snapping, alignment guides |
@@ -71,6 +72,12 @@ Expected: zero errors and zero warnings on both toolchains. `dotnet build` build
    project. No autosave.
 8. Runtime: lock order is always `screen -> state`. Pause uses an atomic ack.
    Exit sends `ToBlack` and `ScreenOff`, with a fast path for Windows shutdown.
+9. DYNAMIC: exactly one per project, pages in the project's own `dynamic.json`,
+   design space equal to the logical canvas (480x320 / 320x480), 30 s rotation
+   owned by the runtime, empty pages skipped. `stretch` scales X/Y separately
+   and keeps glyphs, `scale` uses one factor and centres. The DYNAMIC tab
+   mirrors the editor 1:1 and renders only that page, never the rest of the
+   project.
 
 ## 5. WinUI 3 gotchas
 
