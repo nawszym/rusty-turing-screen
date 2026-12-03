@@ -161,11 +161,31 @@ public sealed class WidgetCatalogItem
     public string Glyph { get; set; } = "\uE8B2";
 }
 
-public sealed class DynamicElementRow
+public sealed class DynamicElementRow : System.ComponentModel.INotifyPropertyChanged
 {
+    private string _subtitle = "";
+
+    public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
+
     public string Id { get; set; } = "";
     public string Title { get; set; } = "";
-    public string Subtitle { get; set; } = "";
+
+    /// <summary>
+    /// Updated in place while a slider or a number box changes, so dragging
+    /// never has to rebuild the whole list.
+    /// </summary>
+    public string Subtitle
+    {
+        get => _subtitle;
+        set
+        {
+            if (_subtitle == value) return;
+            _subtitle = value;
+            PropertyChanged?.Invoke(
+                this, new System.ComponentModel.PropertyChangedEventArgs(nameof(Subtitle)));
+        }
+    }
+
     public bool CanMoveUp { get; set; }
     public bool CanMoveDown { get; set; }
     public string MoveUpText { get; set; } = "Move up";
@@ -276,6 +296,11 @@ public sealed partial class MainWindow : Window
     private readonly List<Border> _dynamicHandles = new();
     private readonly List<UIElement> _dynamicGuides = new();
     private Border? _dynamicDragFrame;
+    // The outline frame and the hit targets are reused while the selection does
+    // not change, so a slider tick only moves existing elements.
+    private string? _dynamicFrameId;
+    private bool _dynamicFrameScaling;
+    private readonly Dictionary<string, Border> _dynamicHitTargets = new();
     private string? _dynamicScaleModeId;
     private string _currentView = "home";
     private bool _deployInProgress;
@@ -1852,6 +1877,13 @@ public sealed partial class MainWindow : Window
         return null;
     }
 
+    private static string DynamicRowSubtitle(JsonElement element)
+    {
+        int Number(string name) => element.TryGetProperty(name, out var value)
+            && value.ValueKind == JsonValueKind.Number ? value.GetInt32() : 0;
+        return $"{Number("x")}, {Number("y")} - {Number("w")}x{Number("h")}";
+    }
+
     private void RefreshDynamicList()
     {
         _refreshingDynamicList = true;
@@ -1877,13 +1909,11 @@ public sealed partial class MainWindow : Window
                         var kind = element.TryGetProperty("type", out var kindValue)
                             && kindValue.ValueKind == JsonValueKind.String
                                 ? kindValue.GetString() ?? "" : "";
-                        int Number(string name) => element.TryGetProperty(name, out var value)
-                            && value.ValueKind == JsonValueKind.Number ? value.GetInt32() : 0;
                         _dynamicRows.Add(new DynamicElementRow
                         {
                             Id = id,
                             Title = DynamicKindTitle(kind),
-                            Subtitle = $"{Number("x")}, {Number("y")} - {Number("w")}x{Number("h")}",
+                            Subtitle = DynamicRowSubtitle(element),
                             CanMoveUp = index > 0,
                             CanMoveDown = index < count - 1,
                             MoveUpText = LocalizationService.Get("MoveUp"),
@@ -1926,6 +1956,13 @@ public sealed partial class MainWindow : Window
         if (!hasSelection) return;
 
         var data = element!.Value;
+        if (!rebuildList)
+        {
+            // Position and size edits update one row instead of recreating the
+            // ListView, which would drop frames while a slider is dragged.
+            var row = _dynamicRows.FirstOrDefault(item => item.Id == _selectedDynamicId);
+            if (row is not null) row.Subtitle = DynamicRowSubtitle(data);
+        }
         var kind = data.TryGetProperty("type", out var kindValue)
             && kindValue.ValueKind == JsonValueKind.String ? kindValue.GetString() ?? "" : "";
         _loadingDynamic = true;
@@ -2067,25 +2104,35 @@ public sealed partial class MainWindow : Window
     /// handles in scale mode. These are the same gestures as the main canvas.</summary>
     private void RefreshDynamicFrames()
     {
-        DynamicOutlineCanvas.Children.Clear();
-        _dynamicGuides.Clear();
-        _dynamicDragFrame = null;
-        _dynamicHandles.Clear();
-        if (_selectedDynamicId is null || !HasDynamic) return;
-        var row = _dynamicRows.FirstOrDefault(item => item.Id == _selectedDynamicId);
-        if (row is null) return;
-        var element = FindDynamicSelected();
-        if (element is null) return;
+        if (_dynamicDrag is not null) return;
+        var row = _selectedDynamicId is null
+            ? null : _dynamicRows.FirstOrDefault(item => item.Id == _selectedDynamicId);
+        var element = row is null || !HasDynamic ? null : FindDynamicSelected();
+        if (row is null || element is null)
+        {
+            ClearDynamicFrames();
+            return;
+        }
         var data = element.Value;
         var x = data.TryGetProperty("x", out var xv) && xv.ValueKind == JsonValueKind.Number ? xv.GetInt32() : 0;
         var y = data.TryGetProperty("y", out var yv) && yv.ValueKind == JsonValueKind.Number ? yv.GetInt32() : 0;
         var w = data.TryGetProperty("w", out var wv) && wv.ValueKind == JsonValueKind.Number ? wv.GetInt32() : 96;
         var h = data.TryGetProperty("h", out var hv) && hv.ValueKind == JsonValueKind.Number ? hv.GetInt32() : 20;
         var scaling = _dynamicScaleModeId == row.Id;
+        var (frameX, frameY, frameW, frameH) = DynamicDesignToScreen(x, y, w, h);
+        if (_dynamicDragFrame is not null && _dynamicFrameId == row.Id
+            && _dynamicFrameScaling == scaling)
+        {
+            // Same selection: move the existing outline instead of rebuilding
+            // it, so dragging a slider stays at full frame rate.
+            PositionDynamicFrame(frameX, frameY, frameW, frameH);
+            return;
+        }
+
+        ClearDynamicFrames();
         var brush = new SolidColorBrush(scaling
             ? Color.FromArgb(255, 255, 59, 48)
             : Color.FromArgb(255, 96, 205, 255));
-        var (frameX, frameY, frameW, frameH) = DynamicDesignToScreen(x, y, w, h);
         var frame = new Border
         {
             Width = Math.Max(1, frameW),
@@ -2125,39 +2172,92 @@ public sealed partial class MainWindow : Window
             DynamicOutlineCanvas.Children.Add(handle);
             _dynamicHandles.Add(handle);
         }
+        _dynamicFrameId = row.Id;
+        _dynamicFrameScaling = scaling;
+    }
+
+    private void ClearDynamicFrames()
+    {
+        DynamicOutlineCanvas.Children.Clear();
+        _dynamicGuides.Clear();
+        _dynamicDragFrame = null;
+        _dynamicHandles.Clear();
+        _dynamicFrameId = null;
+        _dynamicFrameScaling = false;
+    }
+
+    /// <summary>Moves the existing outline frame and its handles.</summary>
+    private void PositionDynamicFrame(double x, double y, double w, double h)
+    {
+        if (_dynamicDragFrame is not null)
+        {
+            _dynamicDragFrame.Width = Math.Max(1, w);
+            _dynamicDragFrame.Height = Math.Max(1, h);
+            Canvas.SetLeft(_dynamicDragFrame, x);
+            Canvas.SetTop(_dynamicDragFrame, y);
+        }
+        foreach (var handle in _dynamicHandles)
+        {
+            var left = x + (handle.Name.Contains('w') ? -5
+                : handle.Name.Contains('e') ? w - 5 : w / 2.0 - 5);
+            var top = y + (handle.Name.Contains('n') ? -5
+                : handle.Name.Contains('s') ? h - 5 : h / 2.0 - 5);
+            Canvas.SetLeft(handle, left);
+            Canvas.SetTop(handle, top);
+        }
     }
 
     private void RefreshDynamicHitTargets()
     {
-        DynamicHitCanvas.Children.Clear();
         using var document = JsonDocument.Parse(_dynamicJson);
         if (!document.RootElement.TryGetProperty("pages", out var pages)
             || pages.ValueKind != JsonValueKind.Array
-            || _dynamicPage < 0 || _dynamicPage >= pages.GetArrayLength()) return;
-        var page = pages[_dynamicPage];
-        if (!page.TryGetProperty("elements", out var elements)
-            || elements.ValueKind != JsonValueKind.Array) return;
+            || _dynamicPage < 0 || _dynamicPage >= pages.GetArrayLength()
+            || !pages[_dynamicPage].TryGetProperty("elements", out var elements)
+            || elements.ValueKind != JsonValueKind.Array)
+        {
+            ClearDynamicHitTargets();
+            return;
+        }
+        var live = new HashSet<string>();
         foreach (var element in elements.EnumerateArray())
         {
             var id = element.TryGetProperty("id", out var idValue)
                 && idValue.ValueKind == JsonValueKind.String ? idValue.GetString() ?? "" : "";
             if (id.Length == 0) continue;
+            live.Add(id);
             int Number(string name) => element.TryGetProperty(name, out var value)
                 && value.ValueKind == JsonValueKind.Number ? value.GetInt32() : 0;
             var (targetX, targetY, targetW, targetH) = DynamicDesignToScreen(
                 Number("x"), Number("y"), Math.Max(1, Number("w")), Math.Max(1, Number("h")));
-            var target = new Border
+            if (!_dynamicHitTargets.TryGetValue(id, out var target))
             {
-                Width = Math.Max(1, targetW),
-                Height = Math.Max(1, targetH),
-                Background = new SolidColorBrush(Color.FromArgb(0, 0, 0, 0)),
-                Tag = id,
-            };
+                target = new Border
+                {
+                    Background = new SolidColorBrush(Color.FromArgb(0, 0, 0, 0)),
+                    Tag = id,
+                };
+                target.PointerPressed += DynamicHitCanvas_PointerPressed;
+                _dynamicHitTargets[id] = target;
+                DynamicHitCanvas.Children.Add(target);
+            }
+            // Reuse the border so a slider tick does not rebuild the canvas.
+            target.Width = Math.Max(1, targetW);
+            target.Height = Math.Max(1, targetH);
             Canvas.SetLeft(target, targetX);
             Canvas.SetTop(target, targetY);
-            target.PointerPressed += DynamicHitCanvas_PointerPressed;
-            DynamicHitCanvas.Children.Add(target);
         }
+        foreach (var id in _dynamicHitTargets.Keys.Where(id => !live.Contains(id)).ToList())
+        {
+            DynamicHitCanvas.Children.Remove(_dynamicHitTargets[id]);
+            _dynamicHitTargets.Remove(id);
+        }
+    }
+
+    private void ClearDynamicHitTargets()
+    {
+        DynamicHitCanvas.Children.Clear();
+        _dynamicHitTargets.Clear();
     }
 
     private void DynamicHitCanvas_PointerPressed(object sender, PointerRoutedEventArgs e)
@@ -2392,22 +2492,7 @@ public sealed partial class MainWindow : Window
         if (_dynamicDrag is null) return;
         var (screenX, screenY, screenW, screenH) = DynamicDesignToScreen(
             _dynamicDrag.X, _dynamicDrag.Y, _dynamicDrag.W, _dynamicDrag.H);
-        if (_dynamicDragFrame is not null)
-        {
-            _dynamicDragFrame.Width = Math.Max(1, screenW);
-            _dynamicDragFrame.Height = Math.Max(1, screenH);
-            Canvas.SetLeft(_dynamicDragFrame, screenX);
-            Canvas.SetTop(_dynamicDragFrame, screenY);
-        }
-        foreach (var handle in _dynamicHandles)
-        {
-            var left = screenX + (handle.Name.Contains('w') ? -5
-                : handle.Name.Contains('e') ? screenW - 5 : screenW / 2.0 - 5);
-            var top = screenY + (handle.Name.Contains('n') ? -5
-                : handle.Name.Contains('s') ? screenH - 5 : screenH / 2.0 - 5);
-            Canvas.SetLeft(handle, left);
-            Canvas.SetTop(handle, top);
-        }
+        PositionDynamicFrame(screenX, screenY, screenW, screenH);
     }
 
     private void DynamicOutline_PointerMoved(object sender, PointerRoutedEventArgs e)
@@ -2528,7 +2613,7 @@ public sealed partial class MainWindow : Window
     {
         if (!_initialized || _loadingDynamic || sender is not Slider { Tag: string key }) return;
         ApplyDynamicPatch(JsonSerializer.Serialize(new Dictionary<string, object>
-            { [key] = (int)e.NewValue }), rebuildList: true);
+            { [key] = (int)e.NewValue }));
     }
 
     private void DynamicAlign_Click(object sender, RoutedEventArgs e)
@@ -2637,7 +2722,7 @@ public sealed partial class MainWindow : Window
                 ? JsonSerializer.Serialize(new Dictionary<string, object>
                     { [key] = key is "w" or "h" ? Math.Max(1, value) : value })
                 : "{}";
-        if (patch != "{}") ApplyDynamicPatch(patch, rebuildList: key is "x" or "y" or "w" or "h");
+        if (patch != "{}") ApplyDynamicPatch(patch);
     }
 
     private void DynamicColor_Click(object sender, RoutedEventArgs e)

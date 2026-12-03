@@ -79,7 +79,8 @@ Expected: zero errors and zero warnings on both toolchains. `dotnet build` build
    mirrors the editor 1:1. It draws the main canvas and the inactive pages as
    25% ghosts behind the active page; the eye toggles are session-only and
    ghosts never reach `dynamic.json` or the panel. The ghost stack is cached
-   and edits coalesce to one repaint per frame - keep that path fast.
+   and edits coalesce to one repaint per frame, with list rows and hit targets
+   updated in place - keep that path fast.
 
 ## 5. WinUI 3 gotchas
 

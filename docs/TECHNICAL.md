@@ -95,8 +95,9 @@ The renderer caches the ghost stack keyed on the project, assets directory, page
 flags, frozen snapshot and the configuration with the active page cleared, so
 editing an inner element only redraws that page. `MainWindow` also coalesces
 edits through a 16 ms timer instead of repainting on every slider tick or
-keystroke, and pushes the edited configuration to the runtime when the tab is
-left instead of on every change.
+keystroke, updates the affected list row and the existing outline/hit targets in
+place instead of rebuilding them, and pushes the edited configuration to the
+runtime when the tab is left instead of on every change.
 
 ## Sensors
 
