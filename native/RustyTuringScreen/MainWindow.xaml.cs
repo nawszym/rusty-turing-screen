@@ -173,6 +173,17 @@ public sealed class DynamicElementRow
     public string RemoveText { get; set; } = "Remove";
 }
 
+public sealed class DynamicGhostRow
+{
+    /// <summary>`main` or `page0`..`page2`.</summary>
+    public string Kind { get; set; } = "";
+    public string Title { get; set; } = "";
+    public string Subtitle { get; set; } = "";
+    public string Glyph { get; set; } = "\uE8B2";
+    public string EyeGlyph { get; set; } = "\uE890";
+    public string EyeText { get; set; } = "Hide";
+}
+
 public sealed class DynamicCatalogItem
 {
     public string Kind { get; set; } = "";
@@ -246,10 +257,16 @@ public sealed partial class MainWindow : Window
     private string _dynamicJson = "{}";
     private string? _dynamicFile;
     private int _dynamicPage;
+    // Editor-only ghost layers for the DYNAMIC tab. Session state on purpose:
+    // the toggles never reach dynamic.json or the panel.
+    private bool _ghostMainCanvas = true;
+    private readonly bool[] _ghostPages = { true, true, true };
     private string? _selectedDynamicId;
     private WriteableBitmap? _dynamicBitmap;
     private byte[]? _dynamicBuffer;
     private readonly DispatcherTimer _dynamicUiTimer;
+    private readonly DispatcherTimer _dynamicRenderTimer;
+    private bool _dynamicInspectorPending = true;
     private bool _loadingDynamic;
     private bool _suppressDynamicMode;
     private bool _refreshingDynamicList;
@@ -307,6 +324,20 @@ public sealed partial class MainWindow : Window
         };
         _dynamicUiTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _dynamicUiTimer.Tick += (_, _) => RefreshDynamicStatus();
+        // Slider drags, colour pickers and text input can fire dozens of edits
+        // per second. Coalesce the expensive repaint to one per frame so the
+        // UI thread never queues a backlog.
+        _dynamicRenderTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
+        _dynamicRenderTimer.Tick += (_, _) =>
+        {
+            _dynamicRenderTimer.Stop();
+            if (!HasDynamic || _currentView != "dynamic") return;
+            var rebuildList = _dynamicInspectorPending;
+            _dynamicInspectorPending = false;
+            RefreshDynamicInspector(rebuildList);
+            RefreshDynamicRender();
+            RefreshDynamicStatus();
+        };
 
         RootGrid.DataContext = App.Localization;
         NewProjectDialog.DataContext = App.Localization;
@@ -334,6 +365,7 @@ public sealed partial class MainWindow : Window
         {
             _renderTimer.Stop();
             _dynamicUiTimer.Stop();
+            _dynamicRenderTimer.Stop();
             _fontWatcher?.Dispose();
             _imageWatcher?.Dispose();
         };
@@ -1090,6 +1122,7 @@ public sealed partial class MainWindow : Window
             RustNative.DynamicSetEditing(true, out _);
             _dynamicUiTimer.Start();
             RefreshDynamicCanvasSize();
+            RefreshDynamicGhosts();
             RefreshDynamicRender();
             RefreshDynamicInspector();
             RefreshDynamicStatus();
@@ -1097,7 +1130,14 @@ public sealed partial class MainWindow : Window
         else
         {
             _dynamicUiTimer.Stop();
-            if (HasDynamic) RustNative.DynamicSetEditing(false, out _);
+            _dynamicRenderTimer.Stop();
+            if (HasDynamic)
+            {
+                // Hand the edited configuration to the runtime only when the
+                // tab is left, then resume rotation.
+                RustNative.DynamicSetConfig(_dynamicJson, out _);
+                RustNative.DynamicSetEditing(false, out _);
+            }
         }
         if (view != "settings") AppSettingsNavItem.IsSelected = false;
 
@@ -1551,10 +1591,16 @@ public sealed partial class MainWindow : Window
         _dynamicPage = FirstNonEmptyDynamicPage();
         RustNative.DynamicSetPage(_dynamicPage, out _);
         _selectedDynamicId = null;
-        RefreshDynamicCanvasSize();
-        RefreshDynamicInspector();
-        RefreshDynamicRender();
-        RefreshDynamicStatus();
+        // The tab repaints itself on entry; rendering while another view is
+        // visible would be wasted work.
+        if (_currentView == "dynamic")
+        {
+            RefreshDynamicCanvasSize();
+            RefreshDynamicGhosts();
+            RefreshDynamicInspector();
+            RefreshDynamicRender();
+            RefreshDynamicStatus();
+        }
     }
 
     private int FirstNonEmptyDynamicPage()
@@ -1575,16 +1621,22 @@ public sealed partial class MainWindow : Window
         return 0;
     }
 
-    private void ApplyDynamicJson(string json)
+    private void ApplyDynamicJson(string json, bool rebuildList = true)
     {
         _dynamicJson = json;
-        RustNative.DynamicSetConfig(json, out _);
-        RustNative.DynamicSetPage(_dynamicPage, out _);
+        _dynamicInspectorPending |= rebuildList;
+        // The runtime copy is refreshed when the tab is left. Pushing it here
+        // would clear the editing pause and reset the active page on every
+        // keystroke or slider tick.
         RefreshDynamicCanvasSize();
-        RefreshDynamicInspector();
-        RefreshDynamicRender();
-        RefreshDynamicStatus();
-        ScheduleRender();
+        ScheduleDynamicRender();
+    }
+
+    /// <summary>Repaints the DYNAMIC artboard at most once per frame.</summary>
+    private void ScheduleDynamicRender()
+    {
+        if (_currentView != "dynamic") return;
+        if (!_dynamicRenderTimer.IsEnabled) _dynamicRenderTimer.Start();
     }
 
     private void RefreshDynamicStatus()
@@ -1595,19 +1647,22 @@ public sealed partial class MainWindow : Window
         if (raw is null) return;
         using var document = JsonDocument.Parse(raw);
         var root = document.RootElement;
+        var editing = root.TryGetProperty("editing", out var editingValue)
+            && editingValue.ValueKind == JsonValueKind.True;
         var page = root.TryGetProperty("activePage", out var activePage)
             ? activePage.GetInt32() : 0;
-        if (page != _dynamicPage)
+        // Editing pauses rotation, so the runtime page cannot legitimately
+        // change here. Never yank the page out from under the editor.
+        if (!editing && page != _dynamicPage)
         {
             _dynamicPage = page;
+            RefreshDynamicGhosts();
             RefreshDynamicRender();
             RefreshDynamicInspector();
             DynamicPageText.Text = $"Page {_dynamicPage + 1}/3";
         }
         var rotation = root.TryGetProperty("rotationMs", out var rotationMs)
             ? rotationMs.GetInt64() : 30_000;
-        var editing = root.TryGetProperty("editing", out var editingValue)
-            && editingValue.ValueKind == JsonValueKind.True;
         if (editing)
         {
             // The runtime freezes the page while the tab is open, so a running
@@ -1673,21 +1728,21 @@ public sealed partial class MainWindow : Window
         if (!HasDynamic || string.IsNullOrEmpty(_dynamicJson)) return;
         var (canvasW, canvasH) = DynamicBaseSize();
 
-        // Render the page as if the DYNAMIC widget filled the whole logical
-        // canvas. The tab then shows design coordinates 1:1, exactly like the
-        // main editor, while the widget frame on the main canvas only decides
-        // where and how large that design appears in the deployed layout.
-        var designProject = DynamicDesignProjectJson();
+        // The tab shows the full logical canvas at 1:1. Ghost layers reuse the
+        // real project, so the main canvas appears exactly where it deploys,
+        // while the active page is drawn opaque on top. The DYNAMIC widget is
+        // skipped by the renderer, so its content is never drawn twice.
         if (_dynamicBuffer is null || _dynamicBuffer.Length != canvasW * canvasH * 4)
             _dynamicBuffer = new byte[canvasW * canvasH * 4];
+        var layers = DynamicGhostLayersJson();
         var hasPlaceholders = _projectJson.Contains("\"{")
             || _dynamicJson.Contains("\"{");
         var ok = hasPlaceholders
-            ? RustNative.RenderBgraSensorsDynamic(
-                designProject, _dynamicJson, _dynamicPage, _assetsDir,
+            ? RustNative.RenderBgraSensorsDynamicEdit(
+                _projectJson, _dynamicJson, _dynamicPage, layers, _assetsDir,
                 _dynamicBuffer, out var error)
-            : RustNative.RenderBgraDynamic(
-                designProject, _dynamicJson, _dynamicPage, _assetsDir,
+            : RustNative.RenderBgraDynamicEdit(
+                _projectJson, _dynamicJson, _dynamicPage, layers, _assetsDir,
                 _dynamicBuffer, out error);
         if (!ok)
         {
@@ -1708,38 +1763,74 @@ public sealed partial class MainWindow : Window
         _dynamicBitmap.Invalidate();
     }
 
-    /// <summary>
-    /// Copy of the project with the DYNAMIC widget expanded to the full logical
-    /// canvas, used only for the 1:1 design preview in the DYNAMIC tab.
-    /// </summary>
-    private string DynamicDesignProjectJson()
+    /// <summary>Layer toggles for the DYNAMIC tab preview, 25% ghosts.</summary>
+    private string DynamicGhostLayersJson()
     {
-        var (width, height) = DynamicBaseSize();
-        if (JsonNode.Parse(_projectJson) is not JsonObject node) return _projectJson;
+        var pages = string.Join(",", _ghostPages.Select(flag => flag ? "true" : "false"));
+        return $"{{\"main\":{(_ghostMainCanvas ? "true" : "false")}," +
+            $"\"pages\":[{pages}],\"opacity\":25}}";
+    }
 
-        // The tab is a dedicated artboard for the widget's own pages. Other
-        // project widgets must not bleed into it, so only the DYNAMIC element
-        // survives and it is expanded to the full logical canvas.
-        JsonObject? dynamic = null;
-        if (node["elements"] is JsonArray elements)
+    /// <summary>Rebuilds the Layers-style ghost list, eye state included.</summary>
+    private void RefreshDynamicGhosts()
+    {
+        if (DynamicGhostList is null) return;
+        var rows = new List<DynamicGhostRow>
         {
-            foreach (var item in elements)
+            new()
             {
-                if (item is not JsonObject element
-                    || element["type"] is not JsonValue type
-                    || !type.TryGetValue<string>(out var kind)
-                    || kind != "dynamic") continue;
-                element["x"] = 0;
-                element["y"] = 0;
-                element["w"] = width;
-                element["h"] = height;
-                dynamic = (JsonObject)element.DeepClone();
-                break;
-            }
+                Kind = "main",
+                Title = LocalizationService.Get("DynamicGhostMainCanvas"),
+                Glyph = "\uE7F4",
+                Subtitle = _ghostMainCanvas
+                    ? LocalizationService.Get("DynamicGhostLayer")
+                    : LocalizationService.Get("DynamicGhostHidden"),
+                EyeGlyph = _ghostMainCanvas ? "\uE7B3" : "\uED1A",
+                EyeText = LocalizationService.Get(
+                    _ghostMainCanvas ? "DynamicGhostHide" : "DynamicGhostShow"),
+            },
+        };
+        for (var page = 0; page < 3; page++)
+        {
+            var active = page == _dynamicPage;
+            var visible = _ghostPages[page];
+            rows.Add(new DynamicGhostRow
+            {
+                Kind = $"page{page}",
+                Title = LocalizationService.Format("DynamicGhostPageTitle", page + 1),
+                Glyph = "\uE8A5",
+                Subtitle = !visible
+                    ? LocalizationService.Get("DynamicGhostHidden")
+                    : active
+                        ? LocalizationService.Get("DynamicGhostActive")
+                        : LocalizationService.Get("DynamicGhostLayer"),
+                EyeGlyph = visible ? "\uE7B3" : "\uED1A",
+                EyeText = LocalizationService.Get(
+                    visible ? "DynamicGhostHide" : "DynamicGhostShow"),
+            });
         }
-        if (dynamic is null) return _projectJson;
-        node["elements"] = new JsonArray(dynamic);
-        return node.ToJsonString();
+        DynamicGhostList.ItemsSource = rows;
+    }
+
+    private void DynamicGhostEye_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_initialized || sender is not Button { Tag: string tag }) return;
+        if (tag == "main")
+        {
+            _ghostMainCanvas = !_ghostMainCanvas;
+        }
+        else if (tag.StartsWith("page", StringComparison.Ordinal)
+            && int.TryParse(tag[4..], out var page)
+            && page >= 0 && page < 3)
+        {
+            _ghostPages[page] = !_ghostPages[page];
+        }
+        else
+        {
+            return;
+        }
+        RefreshDynamicGhosts();
+        RefreshDynamicRender();
     }
 
     private (int Width, int Height) DynamicBaseSize()
@@ -1820,9 +1911,9 @@ public sealed partial class MainWindow : Window
         RefreshDynamicInspector();
     }
 
-    private void RefreshDynamicInspector()
+    private void RefreshDynamicInspector(bool rebuildList = true)
     {
-        RefreshDynamicList();
+        if (rebuildList) RefreshDynamicList();
         var element = FindDynamicSelected();
         var hasSelection = element is not null;
         DynamicInspectorTitle.Text = hasSelection
@@ -2437,7 +2528,7 @@ public sealed partial class MainWindow : Window
     {
         if (!_initialized || _loadingDynamic || sender is not Slider { Tag: string key }) return;
         ApplyDynamicPatch(JsonSerializer.Serialize(new Dictionary<string, object>
-            { [key] = (int)e.NewValue }));
+            { [key] = (int)e.NewValue }), rebuildList: true);
     }
 
     private void DynamicAlign_Click(object sender, RoutedEventArgs e)
@@ -2495,6 +2586,7 @@ public sealed partial class MainWindow : Window
         _dynamicPage = Math.Clamp(page, 0, 2);
         RustNative.DynamicSetPage(_dynamicPage, out var error);
         if (error is not null) ShowStatus(error, InfoBarSeverity.Error);
+        RefreshDynamicGhosts();
         RefreshDynamicRender();
         RefreshDynamicInspector();
         RefreshDynamicStatus();
@@ -2545,7 +2637,7 @@ public sealed partial class MainWindow : Window
                 ? JsonSerializer.Serialize(new Dictionary<string, object>
                     { [key] = key is "w" or "h" ? Math.Max(1, value) : value })
                 : "{}";
-        if (patch != "{}") ApplyDynamicPatch(patch);
+        if (patch != "{}") ApplyDynamicPatch(patch, rebuildList: key is "x" or "y" or "w" or "h");
     }
 
     private void DynamicColor_Click(object sender, RoutedEventArgs e)
@@ -2569,7 +2661,7 @@ public sealed partial class MainWindow : Window
         new Flyout { Content = picker }.ShowAt(DynamicColorButton);
     }
 
-    private void ApplyDynamicPatch(string patch)
+    private void ApplyDynamicPatch(string patch, bool rebuildList = false)
     {
         var json = RustNative.DynamicSetElement(_dynamicJson, _selectedDynamicId!, patch,
             out var error);
@@ -2578,7 +2670,7 @@ public sealed partial class MainWindow : Window
             ShowStatus(error ?? "Cannot edit the element.", InfoBarSeverity.Error);
             return;
         }
-        ApplyDynamicJson(json);
+        ApplyDynamicJson(json, rebuildList);
     }
 
     private void ApplyLayerProject(string? project, string? error, string success)
@@ -2599,6 +2691,9 @@ public sealed partial class MainWindow : Window
     /// </summary>
     private void ScheduleRender(string? previewJson = null)
     {
+        // The editor preview is only visible in the Editor view. Repainting it
+        // while the DYNAMIC tab is open doubles the renderer cost per edit.
+        if (_currentView != "editor") return;
         _pendingPreviewJson = previewJson;
         if (!_renderTimer.IsEnabled) _renderTimer.Start();
     }

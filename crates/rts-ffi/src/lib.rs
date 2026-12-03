@@ -23,6 +23,24 @@ fn parse_dynamic(json: &str) -> Result<rts_core::dynamic::DynamicConfig> {
     Ok(config)
 }
 
+/// Parses the editor layer toggles for the DYNAMIC tab:
+/// `{"main":true,"pages":[true,false,true],"opacity":25}`.
+fn parse_edit_layers(json: &str) -> Result<rts_core::render::DynamicEditLayers> {
+    let value: Value = serde_json::from_str(json).unwrap_or(Value::Null);
+    let mut pages = [true; 3];
+    if let Some(items) = value.get("pages").and_then(Value::as_array) {
+        for (index, item) in items.iter().take(3).enumerate() {
+            pages[index] = item.as_bool().unwrap_or(true);
+        }
+    }
+    let opacity = value.get("opacity").and_then(Value::as_f64).unwrap_or(25.0);
+    Ok(rts_core::render::DynamicEditLayers {
+        main_canvas: value.get("main").and_then(Value::as_bool).unwrap_or(true),
+        pages,
+        ghost_opacity: (opacity / 100.0).clamp(0.0, 1.0) as f32,
+    })
+}
+
 unsafe fn read_input(ptr: *const c_char) -> String {
     if ptr.is_null() {
         String::new()
@@ -984,6 +1002,72 @@ pub extern "C" fn rts_render_bgra_sensors_dynamic(
         let frame = rts_core::render::render_project_with_sensors_dynamic(
             &json_data, &assets_dir, Some(snapshot),
             Some((&dynamic, page.max(0) as usize)),
+        ).map_err(anyhow::Error::msg)?;
+        if out_ptr.is_null() { anyhow::bail!("null BGRA output buffer"); }
+        if out_len < frame.bgra.len() { anyhow::bail!("BGRA buffer too small"); }
+        unsafe { std::ptr::copy_nonoverlapping(frame.bgra.as_ptr(), out_ptr, frame.bgra.len()); }
+        Ok(json!({ "bytes": frame.bgra.len(), "updated_ms": snapshot.updated_ms }))
+    })();
+    respond(result)
+}
+
+/// Renders the DYNAMIC tab artboard with ghost layers. Editor only; the panel
+/// never receives these frames.
+#[no_mangle]
+pub extern "C" fn rts_render_bgra_dynamic_edit(
+    json_data: *const c_char,
+    dynamic_json: *const c_char,
+    page: i32,
+    layers_json: *const c_char,
+    assets_dir: *const c_char,
+    out_ptr: *mut u8,
+    out_len: usize,
+) -> *mut c_char {
+    let result = (|| -> Result<Value> {
+        let json_data = unsafe { read_input(json_data) };
+        let dynamic = parse_dynamic(&unsafe { read_input(dynamic_json) })?;
+        let layers = parse_edit_layers(&unsafe { read_input(layers_json) })?;
+        let assets_dir = unsafe { read_input(assets_dir) };
+        let frame = rts_core::render::render_dynamic_edit_preview(
+            &json_data, &assets_dir, None, &dynamic,
+            page.max(0) as usize, layers,
+        ).map_err(anyhow::Error::msg)?;
+        if out_ptr.is_null() { anyhow::bail!("null BGRA output buffer"); }
+        if out_len < frame.bgra.len() { anyhow::bail!("BGRA buffer too small"); }
+        unsafe { std::ptr::copy_nonoverlapping(frame.bgra.as_ptr(), out_ptr, frame.bgra.len()); }
+        Ok(json!({ "bytes": frame.bgra.len() }))
+    })();
+    respond(result)
+}
+
+/// Same as `rts_render_bgra_dynamic_edit`, resolving placeholders from the
+/// frozen editor snapshot.
+#[no_mangle]
+pub extern "C" fn rts_render_bgra_sensors_dynamic_edit(
+    json_data: *const c_char,
+    dynamic_json: *const c_char,
+    page: i32,
+    layers_json: *const c_char,
+    assets_dir: *const c_char,
+    out_ptr: *mut u8,
+    out_len: usize,
+) -> *mut c_char {
+    let result = (|| -> Result<Value> {
+        let json_data = unsafe { read_input(json_data) };
+        let dynamic = parse_dynamic(&unsafe { read_input(dynamic_json) })?;
+        let layers = parse_edit_layers(&unsafe { read_input(layers_json) })?;
+        let assets_dir = unsafe { read_input(assets_dir) };
+        let frozen = EDITOR_SNAPSHOT.get_or_init(|| RwLock::new(None))
+            .read()
+            .map_err(|_| anyhow::anyhow!("editor snapshot lock poisoned"))?;
+        let live;
+        let snapshot = match frozen.as_ref() {
+            Some(snapshot) => snapshot,
+            None => { live = sensor_hub().snapshot(); &live }
+        };
+        let frame = rts_core::render::render_dynamic_edit_preview(
+            &json_data, &assets_dir, Some(snapshot), &dynamic,
+            page.max(0) as usize, layers,
         ).map_err(anyhow::Error::msg)?;
         if out_ptr.is_null() { anyhow::bail!("null BGRA output buffer"); }
         if out_len < frame.bgra.len() { anyhow::bail!("BGRA buffer too small"); }

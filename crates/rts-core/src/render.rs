@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{OnceLock, RwLock};
+use std::sync::{Mutex, OnceLock, RwLock};
 use std::time::SystemTime;
 
 use ab_glyph::{point, Font, FontArc, Glyph, PxScale, ScaleFont};
@@ -114,6 +114,7 @@ pub struct Framebuffer {
     width: usize,
     height: usize,
     pixels: Vec<u16>,
+    opacity: f32,
 }
 
 impl Framebuffer {
@@ -122,26 +123,31 @@ impl Framebuffer {
             width: width as usize,
             height: height as usize,
             pixels: vec![background; width as usize * height as usize],
+            opacity: 1.0,
         }
     }
 
+    /// Scales everything drawn from now on into the existing pixels. Used by
+    /// the editor to draw ghost layers at a fixed opacity.
+    pub fn set_opacity(&mut self, opacity: f32) {
+        self.opacity = opacity.clamp(0.0, 1.0);
+    }
+
     pub fn set(&mut self, x: i32, y: i32, color: u16) {
-        if x < 0 || y < 0 || x >= self.width as i32 || y >= self.height as i32 {
-            return;
-        }
-        self.pixels[y as usize * self.width + x as usize] = color;
+        self.blend(x, y, color, 1.0);
     }
 
     pub fn get(&self, x: usize, y: usize) -> u16 {
         self.pixels[y * self.width + x]
     }
 
-    /// Alpha-blends a foreground colour into the existing pixel.
+    /// Alpha-blends a foreground colour into the existing pixel. The frame
+    /// opacity is applied on top of the primitive's own coverage.
     pub fn blend(&mut self, x: i32, y: i32, color: u16, coverage: f32) {
         if x < 0 || y < 0 || x >= self.width as i32 || y >= self.height as i32 {
             return;
         }
-        let coverage = coverage.clamp(0.0, 1.0);
+        let coverage = (coverage * self.opacity).clamp(0.0, 1.0);
         if coverage <= 0.0 {
             return;
         }
@@ -556,7 +562,6 @@ pub fn render_project_with_sensors_dynamic(
 ) -> Result<RenderResult, String> {
     let project: Project = serde_json::from_str(project_json)
         .map_err(|error| format!("invalid project JSON: {error}"))?;
-
     let background = parse_hex_color(&project.background)
         .map(|(r, g, b)| rgb565(r, g, b))
         .unwrap_or_else(|| rgb565(255, 255, 255));
@@ -564,9 +569,35 @@ pub fn render_project_with_sensors_dynamic(
     // framebuffer rotation is applied later, only in the deploy path.
     let (width, height) = canvas_size(&project.orientation);
     let mut frame = Framebuffer::new(background, width, height);
-
     let mut fonts: HashMap<String, FontArc> = HashMap::new();
+    draw_project_elements(
+        &mut frame, &project, assets_dir, snapshot, dynamic, &mut fonts, false,
+    );
+    let bgra = frame.to_bgra();
+    Ok(RenderResult {
+        rgb565: frame.pixels,
+        bgra,
+        width,
+        height,
+    })
+}
+
+/// Draws every visible element of `project` into `frame`. `skip_dynamic`
+/// leaves the DYNAMIC widget out, so the editor can ghost the main canvas
+/// without drawing the widget content twice.
+fn draw_project_elements(
+    frame: &mut Framebuffer,
+    project: &Project,
+    assets_dir: &str,
+    snapshot: Option<&SensorSnapshot>,
+    dynamic: Option<(&DynamicConfig, usize)>,
+    fonts: &mut HashMap<String, FontArc>,
+    skip_dynamic: bool,
+) {
     for element in project.ordered_elements() {
+        if skip_dynamic && element.kind == "dynamic" {
+            continue;
+        }
         let (x, y, w, h) = (element.x, element.y, element.w, element.h);
         match element.kind.as_str() {
             "rect" => {
@@ -617,7 +648,7 @@ pub fn render_project_with_sensors_dynamic(
                 let font = if let Some(font) = fonts.get(&name) {
                     font
                 } else {
-                    let font = cached_font(&path)?;
+                    let Ok(font) = cached_font(&path) else { continue };
                     fonts.entry(name.clone()).or_insert(font)
                 };
                 let color = prop_color(&element.props, "color", "#000000");
@@ -690,7 +721,7 @@ pub fn render_project_with_sensors_dynamic(
                 if !center_text.is_empty() {
                     let name = prop_str(&element.props, "font", "");
                     let path = font_path(assets_dir, &name);
-                    let font = cached_font(&path)?;
+                    let Ok(font) = cached_font(&path) else { continue };
                     let size = prop_f32(&element.props, "size", 16.0);
                     frame.text(&font, &center_text, center_x - w as i32 / 4, center_y, size, color);
                 }
@@ -754,13 +785,132 @@ pub fn render_project_with_sensors_dynamic(
             "dynamic" => {
                 if let Some((config, page)) = dynamic {
                     draw_dynamic(
-                        &mut frame, config, page, x, y, w, h,
-                        snapshot, assets_dir, &mut fonts,
+                        frame, config, page, x, y, w, h,
+                        snapshot, assets_dir, fonts,
                     );
                 }
             }
             _ => {}
         }
+    }
+}
+
+/// Editor-only layer toggles for the DYNAMIC tab. Ghost layers are drawn at
+/// `ghost_opacity` on top of the project background, while the active page
+/// keeps full opacity.
+#[derive(Debug, Clone, Copy)]
+pub struct DynamicEditLayers {
+    pub main_canvas: bool,
+    pub pages: [bool; 3],
+    pub ghost_opacity: f32,
+}
+
+/// Cached ghost stack of the DYNAMIC tab. Editing the active page only changes
+/// its own elements, so the main canvas and the inactive pages can be reused
+/// instead of being redrawn on every slider tick or keystroke.
+struct DynamicEditCache {
+    key: String,
+    width: u32,
+    height: u32,
+    pixels: Vec<u16>,
+}
+
+static EDIT_CACHE: OnceLock<Mutex<Option<DynamicEditCache>>> = OnceLock::new();
+
+/// Identifies the ghost stack, deliberately ignoring the active page elements.
+fn dynamic_edit_cache_key(
+    project_json: &str,
+    assets_dir: &str,
+    dynamic: &DynamicConfig,
+    active_page: usize,
+    layers: DynamicEditLayers,
+    width: u32,
+    height: u32,
+    snapshot: Option<&SensorSnapshot>,
+) -> String {
+    let mut ghost = dynamic.clone();
+    if let Some(page) = ghost.pages.get_mut(active_page) {
+        page.elements.clear();
+    }
+    format!(
+        "{project_json}|{assets_dir}|{active_page}|{}|{:?}|{}|{width}x{height}|{}|{}",
+        layers.main_canvas,
+        layers.pages,
+        layers.ghost_opacity.to_bits(),
+        snapshot.map(|value| value.updated_ms).unwrap_or(0),
+        serde_json::to_string(&ghost).unwrap_or_default(),
+    )
+}
+
+/// Renders the DYNAMIC tab artboard: the main canvas and the inactive pages as
+/// ghosts, then the active page on top. The artboard is the full logical
+/// canvas, so page content is drawn at `(0, 0, width, height)`.
+pub fn render_dynamic_edit_preview(
+    project_json: &str,
+    assets_dir: &str,
+    snapshot: Option<&SensorSnapshot>,
+    dynamic: &DynamicConfig,
+    active_page: usize,
+    layers: DynamicEditLayers,
+) -> Result<RenderResult, String> {
+    let project: Project = serde_json::from_str(project_json)
+        .map_err(|error| format!("invalid project JSON: {error}"))?;
+    let background = parse_hex_color(&project.background)
+        .map(|(r, g, b)| rgb565(r, g, b))
+        .unwrap_or_else(|| rgb565(255, 255, 255));
+    let (width, height) = canvas_size(&project.orientation);
+    let mut frame = Framebuffer::new(background, width, height);
+    let mut fonts: HashMap<String, FontArc> = HashMap::new();
+    let ghost = layers.ghost_opacity.clamp(0.0, 1.0);
+
+    // Reuse the ghost stack when only the active page changed. A cache hit
+    // copies the precomposed background and skips the whole main canvas.
+    let key = dynamic_edit_cache_key(
+        project_json, assets_dir, dynamic, active_page, layers, width, height, snapshot,
+    );
+    let cache = EDIT_CACHE.get_or_init(|| Mutex::new(None));
+    let mut guard = cache.lock().unwrap_or_else(|poison| poison.into_inner());
+    let cached = guard.as_ref().is_some_and(|entry| {
+        entry.key == key && entry.width == width && entry.height == height
+    });
+    if cached {
+        if let Some(entry) = guard.as_ref() {
+            frame.pixels.copy_from_slice(&entry.pixels);
+        }
+    } else {
+        if layers.main_canvas {
+            frame.set_opacity(ghost);
+            draw_project_elements(
+                &mut frame, &project, assets_dir, snapshot, None, &mut fonts, true,
+            );
+        }
+
+        frame.set_opacity(ghost);
+        for (index, visible) in layers.pages.iter().enumerate() {
+            if !*visible || index == active_page {
+                continue;
+            }
+            draw_dynamic(
+                &mut frame, dynamic, index, 0, 0, width, height,
+                snapshot, assets_dir, &mut fonts,
+            );
+        }
+
+        *guard = Some(DynamicEditCache {
+            key,
+            width,
+            height,
+            pixels: frame.pixels.clone(),
+        });
+    }
+    drop(guard);
+
+    frame.set_opacity(1.0);
+    if layers.pages.get(active_page).copied().unwrap_or(false) {
+        draw_dynamic(
+            &mut frame, dynamic, active_page, 0, 0, width, height,
+            snapshot, assets_dir, &mut fonts,
+        );
     }
 
     let bgra = frame.to_bgra();
@@ -1003,6 +1153,169 @@ mod tests {
         assert!(
             max_x <= 300,
             "right-aligned text must stay inside the widget frame, got {max_x}",
+        );
+    }
+
+    #[test]
+    fn dynamic_edit_preview_ghosts_main_canvas_without_the_widget() {
+        let project = r##"{
+            "schema_version": 1, "name": "GhostMain", "author": "test",
+            "background": "#000000", "orientation": "landscape", "brightness": 80,
+            "elements": [
+                { "id": "bg", "type": "rect", "x": 0, "y": 0, "w": 480, "h": 320,
+                  "z": 0, "visible": true, "props": { "color": "#FFFFFF" } },
+                { "id": "dyn1", "type": "dynamic", "x": 0, "y": 0, "w": 480, "h": 320,
+                  "z": 1, "visible": true, "props": { "file": "dynamic.json" } }
+            ]
+        }"##;
+        let mut config = crate::dynamic::DynamicConfig::default();
+        config.base_width = 480;
+        config.base_height = 320;
+        config.pages[0].elements.push(crate::dynamic::DynamicElement {
+            id: "dyn:t".to_owned(),
+            kind: "text".to_owned(),
+            x: 0, y: 0, w: 480, h: 320,
+            props: serde_json::json!({
+                "text": "WIDGET", "color": "#FF0000", "size": 40,
+                "align": "center", "valign": "center"
+            }),
+        });
+
+        let ghost = render_dynamic_edit_preview(
+            project, &bundled_fonts_dir(), None, &config, 0,
+            DynamicEditLayers {
+                main_canvas: true, pages: [false; 3], ghost_opacity: 0.25,
+            },
+        ).unwrap();
+        let corner = ghost.rgb565[0];
+        assert_ne!(corner, 0x0000, "the main canvas ghost should be visible");
+        assert_ne!(corner, 0xFFFF, "the main canvas ghost should be dimmed");
+        let green = (corner >> 5) & 0x3F;
+        assert!(green > 8 && green < 24, "expected about 25% white, got {corner:#06x}");
+
+        // The widget content is drawn by the page layers only, never by the
+        // main-canvas ghost.
+        let red = ghost.rgb565.iter().filter(|pixel| {
+            let r = (*pixel >> 11) & 0x1F;
+            let g = (*pixel >> 5) & 0x3F;
+            let b = *pixel & 0x1F;
+            r > g + 4 && r > b + 4
+        }).count();
+        assert_eq!(red, 0, "the main canvas ghost must not draw DYNAMIC content");
+
+        let hidden = render_dynamic_edit_preview(
+            project, &bundled_fonts_dir(), None, &config, 0,
+            DynamicEditLayers {
+                main_canvas: false, pages: [false; 3], ghost_opacity: 0.25,
+            },
+        ).unwrap();
+        assert!(hidden.rgb565.iter().all(|pixel| *pixel == 0x0000));
+    }
+
+    #[test]
+    fn dynamic_edit_preview_keeps_the_active_page_opaque_and_ghosts_the_rest() {
+        let project = r##"{
+            "schema_version": 1, "name": "GhostPages", "author": "test",
+            "background": "#000000", "orientation": "landscape", "brightness": 80,
+            "elements": [{
+                "id": "dyn1", "type": "dynamic", "x": 0, "y": 0, "w": 480, "h": 320,
+                "z": 0, "visible": true, "props": { "file": "dynamic.json" }
+            }]
+        }"##;
+        let mut config = crate::dynamic::DynamicConfig::default();
+        config.base_width = 480;
+        config.base_height = 320;
+        for (page, text, y) in [(0usize, "LIVE", 20i32), (1, "GHOST", 220)] {
+            config.pages[page].elements.push(crate::dynamic::DynamicElement {
+                id: format!("dyn:{page}"),
+                kind: "text".to_owned(),
+                x: 0, y, w: 480, h: 40,
+                props: serde_json::json!({
+                    "text": text, "color": "#FFFFFF", "size": 30,
+                    "align": "center", "valign": "top"
+                }),
+            });
+        }
+
+        let full = render_dynamic_edit_preview(
+            project, &bundled_fonts_dir(), None, &config, 0,
+            DynamicEditLayers {
+                main_canvas: false, pages: [true; 3], ghost_opacity: 0.25,
+            },
+        ).unwrap();
+        assert!(full.rgb565.iter().any(|pixel| *pixel == 0xFFFF),
+            "the active page must stay fully opaque");
+
+        let active_hidden = render_dynamic_edit_preview(
+            project, &bundled_fonts_dir(), None, &config, 0,
+            DynamicEditLayers {
+                main_canvas: false, pages: [false, true, false], ghost_opacity: 0.25,
+            },
+        ).unwrap();
+        assert!(!active_hidden.rgb565.iter().any(|pixel| *pixel == 0xFFFF),
+            "a hidden active page must not draw at full opacity");
+        let ghost_max = active_hidden.rgb565.iter()
+            .map(|pixel| (pixel >> 5) & 0x3F)
+            .max()
+            .unwrap_or(0);
+        assert!(ghost_max > 0 && ghost_max < 24,
+            "the other page should be drawn at 25%, got {ghost_max}");
+    }
+
+    #[test]
+    fn dynamic_edit_preview_cache_keeps_ghosts_and_refreshes_the_active_page() {
+        let project = r##"{
+            "schema_version": 1, "name": "GhostCache", "author": "test",
+            "background": "#000000", "orientation": "landscape", "brightness": 80,
+            "elements": [{
+                "id": "dyn1", "type": "dynamic", "x": 0, "y": 0, "w": 480, "h": 320,
+                "z": 0, "visible": true, "props": { "file": "dynamic.json" }
+            }]
+        }"##;
+        let mut config = crate::dynamic::DynamicConfig::default();
+        config.base_width = 480;
+        config.base_height = 320;
+        let text = |id: &str, value: &str, y: i32| crate::dynamic::DynamicElement {
+            id: id.to_owned(),
+            kind: "text".to_owned(),
+            x: 0, y, w: 480, h: 40,
+            props: serde_json::json!({
+                "text": value, "color": "#FFFFFF", "size": 30,
+                "align": "center", "valign": "top"
+            }),
+        };
+        config.pages[0].elements.push(text("dyn:live", "LIVE", 20));
+        config.pages[1].elements.push(text("dyn:ghost", "GHOST", 220));
+        let layers = DynamicEditLayers {
+            main_canvas: false, pages: [true; 3], ghost_opacity: 0.25,
+        };
+        let render = |config: &crate::dynamic::DynamicConfig| {
+            render_dynamic_edit_preview(
+                project, &bundled_fonts_dir(), None, config, 0, layers,
+            ).unwrap()
+        };
+        let first = render(&config);
+
+        // Moving an element of the active page must repaint the active layer
+        // while reusing the cached ghost stack.
+        config.pages[0].elements[0].y = 100;
+        let moved = render(&config);
+        assert_ne!(first.rgb565, moved.rgb565);
+        for y in 220..260 {
+            assert_eq!(
+                &first.rgb565[y * 480..(y + 1) * 480],
+                &moved.rgb565[y * 480..(y + 1) * 480],
+                "the ghost page must stay identical on a cache hit (row {y})"
+            );
+        }
+
+        // Changing a ghost page must invalidate the cache.
+        config.pages[1].elements[0].y = 250;
+        let reg = render(&config);
+        assert_ne!(
+            first.rgb565[220 * 480..290 * 480].to_vec(),
+            reg.rgb565[220 * 480..290 * 480].to_vec(),
+            "a changed ghost page must not be served from the cache"
         );
     }
 

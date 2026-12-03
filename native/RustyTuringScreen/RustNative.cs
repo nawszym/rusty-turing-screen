@@ -311,6 +311,26 @@ internal static class RustNative
         IntPtr buffer,
         int bufferLength);
 
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl, EntryPoint = "rts_render_bgra_dynamic_edit")]
+    private static extern IntPtr RenderBgraDynamicEditNative(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string jsonData,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string dynamicJson,
+        int page,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string layersJson,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string assetsDir,
+        IntPtr buffer,
+        int bufferLength);
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl, EntryPoint = "rts_render_bgra_sensors_dynamic_edit")]
+    private static extern IntPtr RenderBgraSensorsDynamicEditNative(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string jsonData,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string dynamicJson,
+        int page,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string layersJson,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string assetsDir,
+        IntPtr buffer,
+        int bufferLength);
+
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl, EntryPoint = "rts_deploy_dynamic")]
     private static extern IntPtr DeployDynamicNative(
         [MarshalAs(UnmanagedType.LPUTF8Str)] string jsonData,
@@ -704,6 +724,30 @@ internal static class RustNative
         {
             return Call(() => RenderBgraSensorsDynamicNative(json, dynamicJson, page, assetsDir,
                 handle.AddrOfPinnedObject(), buffer.Length), out error) is not null;
+        }
+        finally { handle.Free(); }
+    }
+
+    public static bool RenderBgraDynamicEdit(string json, string dynamicJson, int page,
+        string layersJson, string assetsDir, byte[] buffer, out string? error)
+    {
+        var handle = GCHandle.Alloc(buffer, GCHandleType.Pinned);
+        try
+        {
+            return Call(() => RenderBgraDynamicEditNative(json, dynamicJson, page, layersJson,
+                assetsDir, handle.AddrOfPinnedObject(), buffer.Length), out error) is not null;
+        }
+        finally { handle.Free(); }
+    }
+
+    public static bool RenderBgraSensorsDynamicEdit(string json, string dynamicJson, int page,
+        string layersJson, string assetsDir, byte[] buffer, out string? error)
+    {
+        var handle = GCHandle.Alloc(buffer, GCHandleType.Pinned);
+        try
+        {
+            return Call(() => RenderBgraSensorsDynamicEditNative(json, dynamicJson, page, layersJson,
+                assetsDir, handle.AddrOfPinnedObject(), buffer.Length), out error) is not null;
         }
         finally { handle.Free(); }
     }

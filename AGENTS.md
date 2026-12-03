@@ -76,8 +76,10 @@ Expected: zero errors and zero warnings on both toolchains. `dotnet build` build
    design space equal to the logical canvas (480x320 / 320x480), 30 s rotation
    owned by the runtime, empty pages skipped. `stretch` scales X/Y separately
    and keeps glyphs, `scale` uses one factor and centres. The DYNAMIC tab
-   mirrors the editor 1:1 and renders only that page, never the rest of the
-   project.
+   mirrors the editor 1:1. It draws the main canvas and the inactive pages as
+   25% ghosts behind the active page; the eye toggles are session-only and
+   ghosts never reach `dynamic.json` or the panel. The ghost stack is cached
+   and edits coalesce to one repaint per frame - keep that path fast.
 
 ## 5. WinUI 3 gotchas
 

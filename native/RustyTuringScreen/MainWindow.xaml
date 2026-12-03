@@ -1216,6 +1216,58 @@
                                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                     </StackPanel>
 
+                                    <TextBlock Text="{Binding Strings[DynamicPreviewLayersTitle]}" FontSize="18"
+                                               FontWeight="SemiBold" Margin="0,16,0,0" />
+                                    <TextBlock Text="{Binding Strings[DynamicPreviewLayersDesc]}" FontSize="11"
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                               TextWrapping="Wrap" Margin="0,2,0,8" />
+                                    <Border Padding="6" CornerRadius="6"
+                                            Background="{ThemeResource ControlFillColorDefaultBrush}"
+                                            BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                                            BorderThickness="1">
+                                        <ListView x:Name="DynamicGhostList" SelectionMode="None" Padding="0"
+                                                  IsItemClickEnabled="False"
+                                                  ScrollViewer.VerticalScrollBarVisibility="Disabled">
+                                            <ListView.ItemContainerStyle>
+                                                <Style TargetType="ListViewItem">
+                                                    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                                    <Setter Property="MinHeight" Value="0" />
+                                                    <Setter Property="Padding" Value="0" />
+                                                </Style>
+                                            </ListView.ItemContainerStyle>
+                                            <ListView.ItemTemplate>
+                                                <DataTemplate>
+                                                    <Grid ColumnSpacing="4" Padding="6,5">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="20" />
+                                                            <ColumnDefinition Width="*" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <FontIcon Glyph="{Binding Glyph}" FontSize="13"
+                                                                  Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                                  VerticalAlignment="Center" />
+                                                        <StackPanel Grid.Column="1" Spacing="1" MinWidth="0"
+                                                                    VerticalAlignment="Center">
+                                                            <TextBlock Text="{Binding Title}" FontSize="12"
+                                                                       FontWeight="SemiBold"
+                                                                       TextTrimming="CharacterEllipsis" />
+                                                            <TextBlock Text="{Binding Subtitle}" FontSize="10"
+                                                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                                       TextTrimming="CharacterEllipsis" />
+                                                        </StackPanel>
+                                                        <Button Grid.Column="2" Tag="{Binding Kind}"
+                                                                Padding="6,4" MinWidth="0"
+                                                                Click="DynamicGhostEye_Click"
+                                                                AutomationProperties.Name="{Binding EyeText}"
+                                                                ToolTipService.ToolTip="{Binding EyeText}">
+                                                            <FontIcon Glyph="{Binding EyeGlyph}" FontSize="11" />
+                                                        </Button>
+                                                    </Grid>
+                                                </DataTemplate>
+                                            </ListView.ItemTemplate>
+                                        </ListView>
+                                    </Border>
+
                                     <TextBlock Text="{Binding Strings[DynamicElementsTitle]}" FontSize="18"
                                                FontWeight="SemiBold" Margin="0,16,0,0" />
                                     <TextBlock Text="{Binding Strings[DynamicElementsDesc]}" FontSize="11"

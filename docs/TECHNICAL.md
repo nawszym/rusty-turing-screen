@@ -86,6 +86,18 @@ single-instance rule is enforced in `project.rs` and in the UI: once a DYNAMIC
 element exists, the Add widget entry is disabled and the tab always targets
 that element; removing it hides the tab and returns to the editor.
 
+`render.rs::render_dynamic_edit_preview` composes the editor-only ghost stack:
+the main canvas without the DYNAMIC widget, then every inactive page, both at a
+fixed 25% opacity, and finally the active page at full opacity. The UI sends the
+toggles as `{"main":true,"pages":[true,true,true],"opacity":25}`; they live only
+in `MainWindow`, are never written to `dynamic.json` and never reach Deploy.
+The renderer caches the ghost stack keyed on the project, assets directory, page
+flags, frozen snapshot and the configuration with the active page cleared, so
+editing an inner element only redraws that page. `MainWindow` also coalesces
+edits through a 16 ms timer instead of repainting on every slider tick or
+keystroke, and pushes the edited configuration to the runtime when the tab is
+left instead of on every change.
+
 ## Sensors
 
 `sensor_hub()` starts one background poller. Numeric values feed a per-sensor

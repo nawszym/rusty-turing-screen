@@ -66,6 +66,8 @@ The **DYNAMIC** tab appears in the sidebar as soon as a DYNAMIC widget exists an
   - **Scale** keeps the design aspect ratio, centres it and scales everything, glyphs included.
 - Text alignment works in both axes: left, centre, right and top, middle, bottom.
 - Pages are per project: each project folder keeps its own `dynamic.json`, which Deploy and Save as copy along with `project.json`.
+- The tab shows the layout in context: the main canvas and the other pages are drawn behind the active page at 25% opacity. A Layers-style **Preview layers** list has an eye toggle for Main canvas, Page 1, Page 2 and Page 3. Ghosts are editor-only, they are never saved to `dynamic.json` and never reach the panel, and the toggles reset when the app restarts.
+- Edits are coalesced to one repaint per frame and the ghost stack is cached in Rust, so sliders, colour picking and typing stay responsive.
 
 
 ## Asset libraries

@@ -16,6 +16,12 @@
   glyphs. Both keep centred and right-aligned text inside the frame.
 - Pages live in the project's own `dynamic.json`, copied by Deploy and Save as,
   so projects stay self-contained.
+- The tab draws the main canvas and the other pages as 25% ghosts behind the
+  active page. A Layers-style Preview layers list has an eye toggle per row.
+  Ghosts are session-only: they are never saved and never reach the panel.
+- The renderer caches the ghost stack and the tab coalesces edits to one repaint
+  per frame, so sliders, colour picking and typing stay responsive. Development
+  builds optimise the renderer for the same reason.
 
 ## 1.0.0 - initial release
 
