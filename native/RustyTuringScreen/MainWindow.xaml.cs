@@ -259,6 +259,10 @@ internal sealed class DynamicDragState
     public int W { get; set; }
     public int H { get; set; }
     public double Size { get; set; }
+    // Snap targets gathered once per drag: the canvas, the main canvas ghost and
+    // the other DYNAMIC pages, so pointer moves never parse JSON again.
+    public List<int> AlignX { get; set; } = new();
+    public List<int> AlignY { get; set; } = new();
 }
 
 public sealed partial class MainWindow : Window
@@ -1951,6 +1955,7 @@ public sealed partial class MainWindow : Window
             : LocalizationService.Get("NoSelection");
         DynamicNoSelectionText.Visibility = hasSelection ? Visibility.Collapsed : Visibility.Visible;
         DynamicTextSettingsPanel.Visibility = hasSelection ? Visibility.Visible : Visibility.Collapsed;
+        DynamicCenterPanel.Visibility = hasSelection ? Visibility.Visible : Visibility.Collapsed;
         RefreshDynamicFrames();
         RefreshDynamicHitTargets();
         if (!hasSelection) return;
@@ -2379,6 +2384,8 @@ public sealed partial class MainWindow : Window
         var size = props.ValueKind == JsonValueKind.Object
             && props.TryGetProperty("size", out var sizeValue)
             && sizeValue.ValueKind == JsonValueKind.Number ? sizeValue.GetInt32() : 16;
+        // Gather every snap target once; pointer moves reuse the cached lists.
+        var candidates = DynamicAlignCandidates(id);
         _dynamicDrag = new DynamicDragState
         {
             Id = id,
@@ -2395,12 +2402,84 @@ public sealed partial class MainWindow : Window
             W = Math.Max(1, Number("w", 96)),
             H = Math.Max(1, Number("h", 20)),
             Size = size,
+            AlignX = candidates.X,
+            AlignY = candidates.Y,
         };
         DynamicOutlineCanvas.CapturePointer(e.Pointer);
     }
 
     private string? _lastDynamicPressId;
     private long _lastDynamicPressAt;
+
+    /// <summary>
+    /// Snap targets for the DYNAMIC artboard: canvas edges and centre, the main
+    /// canvas ghost (without the DYNAMIC widget) and every page whose eye is on.
+    /// Hidden layers never attract the dragged element.
+    /// </summary>
+    private (List<int> X, List<int> Y) DynamicAlignCandidates(string draggedId)
+    {
+        var (canvasWidth, canvasHeight) = DynamicBaseSize();
+        var alignX = new List<int> { 0, canvasWidth / 2, canvasWidth };
+        var alignY = new List<int> { 0, canvasHeight / 2, canvasHeight };
+
+        if (_ghostMainCanvas)
+        {
+            using var project = JsonDocument.Parse(_projectJson);
+            if (project.RootElement.TryGetProperty("elements", out var elements)
+                && elements.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var element in elements.EnumerateArray())
+                {
+                    var type = element.TryGetProperty("type", out var typeValue)
+                        && typeValue.ValueKind == JsonValueKind.String
+                            ? typeValue.GetString() ?? "" : "";
+                    if (type == "dynamic") continue;
+                    if (element.TryGetProperty("visible", out var visible)
+                        && visible.ValueKind == JsonValueKind.False) continue;
+                    AddDynamicCandidate(alignX, alignY, element);
+                }
+            }
+        }
+
+        using var document = JsonDocument.Parse(_dynamicJson);
+        if (document.RootElement.TryGetProperty("pages", out var pages)
+            && pages.ValueKind == JsonValueKind.Array)
+        {
+            var count = Math.Min(3, pages.GetArrayLength());
+            for (var index = 0; index < count; index++)
+            {
+                if (!_ghostPages[index]) continue;
+                if (!pages[index].TryGetProperty("elements", out var elements)
+                    || elements.ValueKind != JsonValueKind.Array) continue;
+                foreach (var element in elements.EnumerateArray())
+                {
+                    var id = element.TryGetProperty("id", out var idValue)
+                        && idValue.ValueKind == JsonValueKind.String
+                            ? idValue.GetString() ?? "" : "";
+                    if (index == _dynamicPage && id == draggedId) continue;
+                    AddDynamicCandidate(alignX, alignY, element);
+                }
+            }
+        }
+        return (alignX, alignY);
+    }
+
+    private static void AddDynamicCandidate(
+        List<int> alignX, List<int> alignY, JsonElement element)
+    {
+        int Number(string name, int fallback) => element.TryGetProperty(name, out var value)
+            && value.ValueKind == JsonValueKind.Number ? value.GetInt32() : fallback;
+        var x = Number("x", 0);
+        var y = Number("y", 0);
+        var w = Math.Max(0, Number("w", 0));
+        var h = Math.Max(0, Number("h", 0));
+        alignX.Add(x);
+        alignX.Add(x + w / 2);
+        alignX.Add(x + w);
+        alignY.Add(y);
+        alignY.Add(y + h / 2);
+        alignY.Add(y + h);
+    }
 
     private bool DynamicGeometryFromRust(string handle, int dx, int dy,
         out int x, out int y, out int w, out int h, out double size,
@@ -2414,27 +2493,10 @@ public sealed partial class MainWindow : Window
         var (designDx, designDy) = DynamicScreenDeltaToDesign(dx, dy);
         dx = (int)Math.Round(designDx);
         dy = (int)Math.Round(designDy);
-        var alignX = new List<int> { 0, canvasWidth / 2, canvasWidth };
-        var alignY = new List<int> { 0, canvasHeight / 2, canvasHeight };
-        foreach (var row in _dynamicRows)
-        {
-            if (row.Id == _dynamicDrag!.Id) continue;
-            var data = FindDynamicElementData(row.Id);
-            if (data is null) continue;
-            var value = data.Value;
-            int Number(string name) => value.TryGetProperty(name, out var number)
-                && number.ValueKind == JsonValueKind.Number ? number.GetInt32() : 0;
-            var rx = Number("x");
-            var ry = Number("y");
-            var rw = Number("w");
-            var rh = Number("h");
-            alignX.Add(rx);
-            alignX.Add(rx + rw / 2);
-            alignX.Add(rx + rw);
-            alignY.Add(ry);
-            alignY.Add(ry + rh / 2);
-            alignY.Add(ry + rh);
-        }
+        var alignX = _dynamicDrag?.AlignX
+            ?? new List<int> { 0, canvasWidth / 2, canvasWidth };
+        var alignY = _dynamicDrag?.AlignY
+            ?? new List<int> { 0, canvasHeight / 2, canvasHeight };
         var input = new
         {
             x = _dynamicDrag!.StartX,
@@ -2470,21 +2532,6 @@ public sealed partial class MainWindow : Window
         if (root.TryGetProperty("guideY", out var gy) && gy.ValueKind == JsonValueKind.Number)
             guideY = gy.GetInt32();
         return true;
-    }
-
-    private JsonElement? FindDynamicElementData(string id)
-    {
-        using var document = JsonDocument.Parse(_dynamicJson);
-        if (!document.RootElement.TryGetProperty("pages", out var pages)
-            || pages.ValueKind != JsonValueKind.Array
-            || _dynamicPage < 0 || _dynamicPage >= pages.GetArrayLength()) return null;
-        var page = pages[_dynamicPage];
-        if (!page.TryGetProperty("elements", out var elements)) return null;
-        foreach (var element in elements.EnumerateArray())
-            if (element.TryGetProperty("id", out var value)
-                && value.ValueKind == JsonValueKind.String
-                && value.GetString() == id) return element.Clone();
-        return null;
     }
 
     private void ApplyDynamicDragVisuals()
@@ -2626,6 +2673,41 @@ public sealed partial class MainWindow : Window
     {
         if (!_initialized || sender is not Button { Tag: string tag }) return;
         ApplyDynamicPatch(JsonSerializer.Serialize(new { props = new { valign = tag } }));
+    }
+
+    private void DynamicCenterCompletelyButton_Click(object sender, RoutedEventArgs e)
+        => CenterDynamicWidget(horizontal: true, vertical: true);
+
+    private void DynamicCenterHorizontallyButton_Click(object sender, RoutedEventArgs e)
+        => CenterDynamicWidget(horizontal: true, vertical: false);
+
+    private void DynamicCenterVerticallyButton_Click(object sender, RoutedEventArgs e)
+        => CenterDynamicWidget(horizontal: false, vertical: true);
+
+    /// <summary>Centres the selected inner element on the DYNAMIC artboard.</summary>
+    private void CenterDynamicWidget(bool horizontal, bool vertical)
+    {
+        if (!_initialized || _selectedDynamicId is null) return;
+        var element = FindDynamicSelected();
+        if (element is null) return;
+        var data = element.Value;
+        int Number(string name, int fallback) => data.TryGetProperty(name, out var value)
+            && value.ValueKind == JsonValueKind.Number ? value.GetInt32() : fallback;
+        var (canvasWidth, canvasHeight) = DynamicBaseSize();
+        var w = Math.Max(1, Number("w", 96));
+        var h = Math.Max(1, Number("h", 20));
+        var patch = new Dictionary<string, object>();
+        if (horizontal)
+        {
+            var max = Math.Max(0, canvasWidth - w);
+            patch["x"] = (int)Math.Clamp(Math.Round((canvasWidth - w) / 2.0), 0, max);
+        }
+        if (vertical)
+        {
+            var max = Math.Max(0, canvasHeight - h);
+            patch["y"] = (int)Math.Clamp(Math.Round((canvasHeight - h) / 2.0), 0, max);
+        }
+        ApplyDynamicPatch(JsonSerializer.Serialize(patch));
     }
 
     private void DynamicLayerUp_Click(object sender, RoutedEventArgs e)

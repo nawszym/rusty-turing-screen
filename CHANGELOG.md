@@ -19,6 +19,11 @@
 - The tab draws the main canvas and the other pages as 25% ghosts behind the
   active page. A Layers-style Preview layers list has an eye toggle per row.
   Ghosts are session-only: they are never saved and never reach the panel.
+- Alignment guides span every visible ghost, so an inner element snaps to the
+  edges and centres of the main canvas and the other pages. A layer whose eye
+  is off is excluded and never attracts the element.
+- The inner inspector ends with the editor's Center on canvas, Center H and
+  Center V buttons, so an element can be centred without dragging.
 - The renderer caches the ghost stack and the tab coalesces edits to one repaint
   per frame, so sliders, colour picking and typing stay responsive. Development
   builds optimise the renderer for the same reason.

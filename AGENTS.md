@@ -80,7 +80,10 @@ Expected: zero errors and zero warnings on both toolchains. `dotnet build` build
    25% ghosts behind the active page; the eye toggles are session-only and
    ghosts never reach `dynamic.json` or the panel. The ghost stack is cached
    and edits coalesce to one repaint per frame, with list rows and hit targets
-   updated in place - keep that path fast.
+   updated in place - keep that path fast. Snapping and the red guides span
+   every visible ghost (main canvas and all three pages); hidden layers are
+   excluded from the candidates. The inner inspector keeps the editor's
+   `CenterPanel` with the same three buttons.
 
 ## 5. WinUI 3 gotchas
 

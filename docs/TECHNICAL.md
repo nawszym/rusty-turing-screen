@@ -99,6 +99,18 @@ keystroke, updates the affected list row and the existing outline/hit targets in
 place instead of rebuilding them, and pushes the edited configuration to the
 runtime when the tab is left instead of on every change.
 
+The inner inspector reuses the editor's centre block unchanged: `Center on
+canvas`, `Center H` and `Center V` write `x`/`y` through the same
+`rts_dynamic_set_element` patch as the sliders, so the 16 ms coalescing, the list
+row and the outline update in place. Dragging an inner element reuses
+`geometry.rs::frame_geometry`; `DynamicAlignCandidates` collects the canvas
+edges/centres, the visible main-canvas elements (skipping the DYNAMIC widget
+itself) and the visible pages, once per pointer press. The design space is shared
+by every layer, so ghost coordinates need no transform. The same red dashed
+guide canvas then draws the result over the whole artboard, which is why a line
+visibly crosses the main canvas and the other pages. Hidden layers are excluded
+from the candidate list and never snap.
+
 ## Sensors
 
 `sensor_hub()` starts one background poller. Numeric values feed a per-sensor
@@ -144,7 +156,8 @@ hides it; only Quit tears down the runtime.
 of alignment candidates. Candidates are canvas edges/centres and every visible
 widget's left/centre/right and top/centre/bottom. Alignment wins over grid
 snapping within a 5 px threshold, and the result includes `guideX`/`guideY`.
-C# draws those as red dashed lines during the drag.
+C# draws those as red dashed lines during the drag. The DYNAMIC tab calls the
+same function, with candidates gathered once from the visible ghosts.
 
 Blue outline has eight handles for independent X/Y resize. Red outline has four
 corner handles and proportional scaling. The image widget is move-only in blue
