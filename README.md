@@ -40,6 +40,7 @@ The panel is silent: it does not answer HELLO probes. The app speaks Rev A / `TU
 | **Layers** | Reorder, hide and remove layers. Hidden layers stay in `project.json` but disappear from the preview. |
 | **Frames & snapping** | Blue outline resizes X and Y independently; red outline scales proportionally. Snap to canvas and other widgets' edges and centres with red dashed guides. |
 | **Widgets** | Text with editable content and `{sensor.id}` / `{time:hh:mm:ss}` placeholders; image with PNG alpha and opacity; a universal sensor chart with configurable source. |
+| **DYNAMIC pages** | One rotating widget with three pages, each using the full widget catalogue. Edit it on a full-canvas artboard that mirrors the editor, with 25% ghost previews, cross-layer guides and the same inspector. |
 | **Sensors** | AMD only: GPU via ADLX, CPU temperature via LibreHardwareMonitor, CPU/RAM/disk/network via `sysinfo`, GPU usage via WDDM to match Task Manager. |
 | **Assets** | Shared font and image stores in `%APPDATA%\RustyTuring`, with refresh buttons and file watchers. |
 | **Tray runtime** | Keeps the panel updated from `currently_deployed` on a 1/2/5 s tick, skips identical frames, handles brightness and exits cleanly with `ToBlack` + `ScreenOff`. |
@@ -95,7 +96,7 @@ Selecting an asset in the inspector references it by file name. Deploy copies th
 - Windows 11 (Windows 10 19041+ also works)
 - Rust (stable) and .NET 8 SDK to build
 - Windows App SDK 2.7.0 (restored by NuGet)
-- The published 1.0 release is self-contained: it includes the .NET 8 and Windows App SDK runtimes, and `rts_ffi.dll` links the C runtime statically - no separate VC++ Redistributable needed
+- The published 1.1 release is self-contained: it includes the .NET 8 and Windows App SDK runtimes, and `rts_ffi.dll` links the C runtime statically - no separate VC++ Redistributable needed
 
 ### Build and run
 

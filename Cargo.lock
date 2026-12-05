@@ -675,7 +675,7 @@ dependencies = [
 
 [[package]]
 name = "rts-cli"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -685,7 +685,7 @@ dependencies = [
 
 [[package]]
 name = "rts-core"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "ab_glyph",
  "adlx-lite",
@@ -700,7 +700,7 @@ dependencies = [
 
 [[package]]
 name = "rts-ffi"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "rts-core",

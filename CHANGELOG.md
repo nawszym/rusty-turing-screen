@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 1.1.0 - 2026-12-05
+
+The first feature release since 1.0.0. It adds the DYNAMIC widget: one rotating
+three-page layout that sits on the main canvas and is edited on its own
+full-canvas tab. Every page uses the editor widget catalogue, so it can hold
+text, images, charts and any sensor.
 
 ### DYNAMIC widget
 
@@ -11,30 +16,45 @@
   every sensor widget, edited on a full-canvas artboard (480x320 / 320x480) that
   mirrors the editor 1:1, including toolbar, Add widget flyout, gestures, layers
   and inspector.
-- The DYNAMIC inspector has the editor's text, image and chart panels plus a
-  shared position/size/centre block. Image edits file, scaling and opacity;
-  chart edits sensor, axis and line colours, widths, axes and Y range.
-- Pages written by older releases keep loading: `gpu.usage`, `gpu.temp`,
-  `cpu.usage`, `cpu.temp` and `ram.used_pct` are resolved as aliases for the
-  matching catalogue sensor without rewriting `dynamic.json`.
-- The renderer uses one `draw_element` primitive for the main canvas and DYNAMIC,
-  so an inner widget renders exactly like its editor counterpart.
+- The Add widget flyout is grouped like the editor and searchable. It offers
+  every catalogue entry except the nested DYNAMIC and the placeholder widget.
+- The inspector has the editor's text/sensor, image and chart panels plus a
+  shared position/size block. Image edits file, scaling and opacity; chart edits
+  sensor, axis and line colours, widths, axes and Y range.
+- The inner inspector ends with the editor's Center on canvas, Center H and
+  Center V buttons, so an element can be centred without dragging.
 - `stretch` fills the widget frame with independent X and Y factors and keeps
   glyph sizes; `scale` keeps the aspect ratio, centres the design and scales
   glyphs. Both keep centred and right-aligned text inside the frame.
-- Pages live in the project's own `dynamic.json`, copied by Deploy and Save as,
-  so projects stay self-contained.
 - The tab draws the main canvas and the other pages as 25% ghosts behind the
   active page. A Layers-style Preview layers list has an eye toggle per row.
   Ghosts are session-only: they are never saved and never reach the panel.
 - Alignment guides span every visible ghost, so an inner element snaps to the
   edges and centres of the main canvas and the other pages. A layer whose eye
   is off is excluded and never attracts the element.
-- The inner inspector ends with the editor's Center on canvas, Center H and
-  Center V buttons, so an element can be centred without dragging.
+- Pages live in the project's own `dynamic.json`, copied by Deploy and Save as,
+  so projects stay self-contained. A project without the file starts with three
+  empty pages.
 - The renderer caches the ghost stack and the tab coalesces edits to one repaint
-  per frame, so sliders, colour picking and typing stay responsive. Development
-  builds optimise the renderer for the same reason.
+  per frame, with list rows and hit targets updated in place, so sliders, colour
+  picking and typing stay responsive.
+
+### Renderer
+
+- The main canvas and DYNAMIC share one `draw_element` primitive for every
+  widget kind, so an inner widget renders exactly like its editor counterpart.
+- Defaults come from the same catalogue on both surfaces. DYNAMIC starts new
+  text and sensors at 16 px white, left/top aligned, on the black design space.
+
+### Compatibility
+
+- `dynamic.json` normalises `base_width`/`base_height` to 480x320 or 320x480 on
+  load, so pages written for the earlier 300x225 design space keep their
+  positions.
+- Earlier DYNAMIC builds stored the sensor id as the kind (`gpu.usage`,
+  `gpu.temp`, `cpu.usage`, `cpu.temp`, `ram.used_pct`). Those pages keep loading
+  and rendering through aliases; the legacy `kind` stays in the file and editing
+  the element updates its `props` only.
 
 ## 1.0.0 - initial release
 

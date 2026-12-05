@@ -17,7 +17,7 @@ GPL-3.0-or-later. Clean-room - never copy code from
 
 | Path | Role |
 |---|---|
-| `Cargo.toml` | workspace: rts-core, rts-cli, rts-ffi, version 1.0.0 |
+| `Cargo.toml` | workspace: rts-core, rts-cli, rts-ffi, version 1.1.0 |
 | `crates/rts-core/src/device.rs` | detection by USB identity, never by COM |
 | `crates/rts-core/src/protocol.rs` | Rev A commands, transport, dirty regions |
 | `crates/rts-core/src/render.rs` | RGB565 framebuffer, primitives, project render, alpha |
