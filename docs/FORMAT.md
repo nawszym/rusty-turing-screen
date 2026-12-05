@@ -57,9 +57,17 @@ its geometry like any other element and points to a sibling file:
 The geometry is only the window on the main canvas. `dynamic.json` is owned by
 the project folder, so every project has its own pages, and it holds
 `base_width`, `base_height`, `mode` (`stretch` or `scale`) and exactly three
-`pages`. Each page has a name and a list of inner elements. Supported inner
-kinds are `gpu.usage`, `gpu.temp`, `cpu.usage`, `cpu.temp`, `ram.used_pct` and
-`text`; all render as text.
+`pages`. Each page has a name and a list of inner elements. `kind` is `text`,
+`image`, `linegraph` or any `sensor-*` entry from the widget catalogue; the
+nested `dynamic` widget is not allowed. An inner element uses the same `x`, `y`,
+`w`, `h` and `props` as the editor, and the defaults come from the same
+catalogue. Sensor elements also store `props.sensor` and a `{sensor}` placeholder
+in `props.text`.
+
+Old files that stored the sensor id as the kind (`gpu.usage`, `gpu.temp`,
+`cpu.usage`, `cpu.temp`, `ram.used_pct`) keep loading through an alias table and
+render exactly like the matching `sensor-*` entry. The legacy `kind` stays in the
+file; editing the element updates its `props` only.
 
 The design space is the full logical canvas, so the DYNAMIC tab is a 1:1 copy
 of the main editor:

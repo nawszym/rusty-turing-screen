@@ -407,6 +407,13 @@ pub extern "C" fn rts_supported_widgets() -> *mut c_char {
     respond(Ok(json!(rts_core::project::supported_widgets())))
 }
 
+/// Widget kinds accepted inside a DYNAMIC page. Derived from the main Add
+/// catalogue, excluding the nested `dynamic` widget.
+#[no_mangle]
+pub extern "C" fn rts_dynamic_kinds() -> *mut c_char {
+    respond(Ok(json!(rts_core::dynamic::inner_kinds())))
+}
+
 #[no_mangle]
 pub extern "C" fn rts_add_element(json_data: *const c_char, kind: *const c_char) -> *mut c_char {
     let result = (|| -> Result<Value> {
@@ -709,7 +716,7 @@ pub extern "C" fn rts_dynamic_add_element(
     let result = (|| -> Result<Value> {
         let json_data = unsafe { read_input(json_data) };
         let kind = unsafe { read_input(kind) };
-        if !rts_core::dynamic::INNER_KINDS.iter().any(|(id, _)| *id == kind) {
+        if !rts_core::dynamic::is_inner_kind(&kind) {
             anyhow::bail!("unsupported dynamic element '{kind}'");
         }
         let mut config: rts_core::dynamic::DynamicConfig = serde_json::from_str(&json_data)?;
@@ -720,17 +727,15 @@ pub extern "C" fn rts_dynamic_add_element(
             .as_millis();
         let count = config.pages.iter().map(|page| page.elements.len()).sum::<usize>();
         let id = format!("dyn:{millis}:{count}");
+        let (w, h) = rts_core::dynamic::inner_default_box(&kind);
         let element = rts_core::dynamic::DynamicElement {
             id: id.clone(),
             kind: kind.clone(),
             x: 8,
             y: 8,
-            w: 96,
-            h: 20,
-            props: match kind.as_str() {
-                "text" => json!({ "text": "Text", "size": 16, "color": "#FFFFFF" }),
-                _ => json!({ "size": 16, "color": "#FFFFFF" }),
-            },
+            w,
+            h,
+            props: rts_core::dynamic::inner_default_props(&kind),
         };
         let page_index = (page.max(0) as usize).min(config.pages.len() - 1);
         config.pages[page_index].elements.push(element);
@@ -1190,5 +1195,27 @@ mod tests {
         let value: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(value["ok"], true);
         assert_eq!(value["data"], "pong");
+    }
+
+    #[test]
+    fn dynamic_add_accepts_every_inner_kind() {
+        let default_json = serde_json::to_string(
+            &rts_core::dynamic::DynamicConfig::default(),
+        ).unwrap();
+        let json = std::ffi::CString::new(default_json).unwrap();
+        for widget in rts_core::dynamic::inner_kinds() {
+            let kind = std::ffi::CString::new(widget.kind.clone()).unwrap();
+            let ptr = rts_dynamic_add_element(json.as_ptr(), kind.as_ptr(), 0);
+            assert!(!ptr.is_null());
+            let text = unsafe { CStr::from_ptr(ptr) }.to_str().unwrap().to_owned();
+            rts_free_string(ptr);
+            let value: Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(value["ok"], true, "{} rejected", widget.kind);
+            let element = &value["data"]["json"]["pages"][0]["elements"][0];
+            assert_eq!(element["type"], widget.kind);
+            if let Some(sensor) = rts_core::dynamic::inner_sensor_id(&widget.kind) {
+                assert_eq!(element["props"]["sensor"], sensor);
+            }
+        }
     }
 }

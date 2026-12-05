@@ -202,6 +202,8 @@
     "ChartShowYAxis": "Show Y axis",
     "ChartAxisWidthLabel": "Axis thickness (px)",
     "ChartLineWidthLabel": "Line thickness (px)",
+    "ChartMinLabel": "Y minimum",
+    "ChartMaxLabel": "Y maximum",
     "ChartHint": "Blue outline resizes X and Y independently; red outline scales proportionally. The chart draws the last 20 readings.",
     "ImageFileLabel": "Image file",
     "ImageFitLabel": "Scaling",

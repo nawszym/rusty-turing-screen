@@ -74,7 +74,11 @@ Expected: zero errors and zero warnings on both toolchains. `dotnet build` build
    Exit sends `ToBlack` and `ScreenOff`, with a fast path for Windows shutdown.
 9. DYNAMIC: exactly one per project, pages in the project's own `dynamic.json`,
    design space equal to the logical canvas (480x320 / 320x480), 30 s rotation
-   owned by the runtime, empty pages skipped. `stretch` scales X/Y separately
+   owned by the runtime, empty pages skipped. Inner kinds are the editor
+   catalogue minus `dynamic`/`placeholder` (`text`, `image`, `linegraph`, every
+   `sensor-*`), with the legacy dot-style ids kept as render aliases. Both
+   surfaces go through `render::draw_element`, so an inner widget draws exactly
+   like the editor. `stretch` scales X/Y separately
    and keeps glyphs, `scale` uses one factor and centres. The DYNAMIC tab
    mirrors the editor 1:1. It draws the main canvas and the inactive pages as
    25% ghosts behind the active page; the eye toggles are session-only and

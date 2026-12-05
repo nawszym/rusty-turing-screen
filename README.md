@@ -53,7 +53,7 @@ Widgets are added from **+ Add widget** on the preview bar.
 - **Image** — a picture from the shared `Images` store. `Keep proportions` letterboxes it; `Stretch` fills the frame. PNG alpha and per-widget opacity are honoured, with pixel W/H fields and centring.
 - **Chart** — a line chart of the last 20 readings from any numeric sensor. Percentage sensors use a fixed 0..100 Y scale; temperatures have a 100 floor; other metrics use a padded dynamic max. Axis and line colours, widths, W/H and centring are editable.
 - **Time / Date / CPU / GPU / Memory / Disk / Network / System** — text widgets pre-bound to a live sensor. The chart sensor picker uses the same friendly titles.
-- **DYNAMIC** - one rotating widget with three editable pages. Each page holds text or a sensor (`GPU %`, `GPU TEMP`, `CPU %`, `CPU TEMP`, `MEMORY %`). Only one DYNAMIC widget is allowed per project; it opens its own tab that mirrors the editor 1:1 at the full 480 × 320 or 320 × 480 canvas, and it stores its pages in a `dynamic.json` next to the project.
+- **DYNAMIC** - one rotating widget with three editable pages. Each page uses the same widget catalogue as the editor: text, image, line chart and every sensor widget. Only one DYNAMIC widget is allowed per project; it opens its own tab that mirrors the editor 1:1 at the full 480 × 320 or 320 × 480 canvas, and it stores its pages in a `dynamic.json` next to the project.
 
 ## DYNAMIC pages
 
@@ -65,6 +65,8 @@ The **DYNAMIC** tab appears in the sidebar as soon as a DYNAMIC widget exists an
   - **Stretch** fills the frame, scaling X and Y independently and keeping glyph sizes.
   - **Scale** keeps the design aspect ratio, centres it and scales everything, glyphs included.
 - Text alignment works in both axes: left, centre, right and top, middle, bottom.
+- Every inner widget has the same inspector as in the editor. Text edits content, font, size, colour and alignment; sensors edit font, size, colour and alignment; image edits file, scaling and opacity; chart edits sensor, axis and line colours, widths, axes and Y range. Position, size and centring are shared.
+- Old pages that stored the sensor id as the widget kind (`gpu.temp`, `cpu.usage`, and so on) keep loading and rendering without rewriting the file.
 - Pages are per project: each project folder keeps its own `dynamic.json`, which Deploy and Save as copy along with `project.json`.
 - The tab shows the layout in context: the main canvas and the other pages are drawn behind the active page at 25% opacity. A Layers-style **Preview layers** list has an eye toggle for Main canvas, Page 1, Page 2 and Page 3. Ghosts are editor-only, they are never saved to `dynamic.json` and never reach the panel, and the toggles reset when the app restarts.
 - Alignment guides work across layers. While an inner element is dragged, red dashed lines snap it to the canvas and to the edges and centres of every visible ghost - the main canvas and the other pages. A layer whose eye is off is hidden and never attracts the element.

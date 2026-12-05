@@ -177,7 +177,7 @@ pub fn validate(project: &Project) -> Vec<String> {
     problems
 }
 
-fn default_props(kind: &str) -> Value {
+pub(crate) fn default_props(kind: &str) -> Value {
     match kind {
         "text" => serde_json::json!({
             "text": "Text", "font": "", "size": 20, "color": "#FFFFFF",
@@ -208,7 +208,7 @@ fn default_props(kind: &str) -> Value {
     }
 }
 
-fn default_size(kind: &str) -> (u32, u32) {
+pub(crate) fn default_size(kind: &str) -> (u32, u32) {
     match kind {
         "text" => (200, 40),
         "radial" => (120, 120),
@@ -217,6 +217,28 @@ fn default_size(kind: &str) -> (u32, u32) {
         "progress" => (200, 20),
         "line" => (100, 2),
         _ => (100, 100),
+    }
+}
+
+/// Default properties for any catalogue kind. Sensor catalogue entries are
+/// stored as text widgets pre-bound to their sensor placeholder.
+pub fn widget_default_props(kind: &str) -> Value {
+    if let Some(sensor) = sensor_widget(kind) {
+        let mut props = default_props("text");
+        props["text"] = serde_json::json!(format!("{{{sensor}}}"));
+        props["sensor"] = serde_json::json!(sensor);
+        props
+    } else {
+        default_props(kind)
+    }
+}
+
+/// Default frame size for any catalogue kind. Sensor entries use the text box.
+pub fn widget_default_size(kind: &str) -> (u32, u32) {
+    if sensor_widget(kind).is_some() {
+        default_size("text")
+    } else {
+        default_size(kind)
     }
 }
 
@@ -280,13 +302,9 @@ pub fn add_element(project: &mut Project, kind: &str) -> Result<String, String> 
             project.orientation.as_str(), "landscape" | "reverse_landscape");
         crate::dynamic::DynamicConfig::base_size(landscape)
     } else {
-        default_size(element_kind)
+        widget_default_size(kind)
     };
-    let mut props = default_props(element_kind);
-    if let Some(sensor) = sensor {
-        props["text"] = serde_json::json!(format!("{{{sensor}}}"));
-        props["sensor"] = serde_json::json!(sensor);
-    }
+    let props = widget_default_props(kind);
     project.elements.push(Element {
         id: id.clone(),
         kind: element_kind.to_owned(),

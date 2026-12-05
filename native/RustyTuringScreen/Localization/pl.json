@@ -202,6 +202,8 @@
     "ChartShowYAxis": "Pokaż oś Y",
     "ChartAxisWidthLabel": "Grubość osi (px)",
     "ChartLineWidthLabel": "Grubość linii (px)",
+    "ChartMinLabel": "Minimum Y",
+    "ChartMaxLabel": "Maksimum Y",
     "ChartHint": "Niebieski obrys zmienia X i Y niezależnie, czerwony skaluje proporcjonalnie. Wykres pokazuje ostatnie 20 odczytów.",
     "ImageFileLabel": "Plik obrazu",
     "ImageFitLabel": "Skalowanie",

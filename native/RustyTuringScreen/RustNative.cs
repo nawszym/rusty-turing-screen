@@ -127,6 +127,9 @@ internal static class RustNative
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl, EntryPoint = "rts_supported_widgets")]
     private static extern IntPtr SupportedWidgets();
 
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl, EntryPoint = "rts_dynamic_kinds")]
+    private static extern IntPtr DynamicKinds();
+
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl, EntryPoint = "rts_add_element")]
     private static extern IntPtr AddElement(
         [MarshalAs(UnmanagedType.LPUTF8Str)] string json,
@@ -494,6 +497,16 @@ internal static class RustNative
     public static List<SupportedWidgetDto> SupportedWidgetsList(out string? error)
     {
         var raw = Call(SupportedWidgets, out error);
+        if (raw is null) return new List<SupportedWidgetDto>();
+        var options = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
+        return JsonSerializer.Deserialize<List<SupportedWidgetDto>>(raw, options)
+               ?? new List<SupportedWidgetDto>();
+    }
+
+    /// <summary>Kinds accepted inside a DYNAMIC page (no nested DYNAMIC).</summary>
+    public static List<SupportedWidgetDto> DynamicKindsList(out string? error)
+    {
+        var raw = Call(DynamicKinds, out error);
         if (raw is null) return new List<SupportedWidgetDto>();
         var options = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
         return JsonSerializer.Deserialize<List<SupportedWidgetDto>>(raw, options)

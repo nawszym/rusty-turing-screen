@@ -1394,6 +1394,239 @@
                                                            VerticalAlignment="Center" />
                                             </StackPanel>
                                         </Button>
+                                        <TextBlock Text="{Binding Strings[Alignment]}" FontSize="11"
+                                                   Margin="0,12,0,4"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        <StackPanel Orientation="Horizontal" Spacing="2" HorizontalAlignment="Left">
+                                            <Button Tag="left" Width="34" MinWidth="0" Padding="0"
+                                                    Click="DynamicAlign_Click"
+                                                    AutomationProperties.Name="{Binding Strings[AlignLeft]}"
+                                                    ToolTipService.ToolTip="{Binding Strings[AlignLeft]}">
+                                                <TextBlock Text="←" FontSize="18" FontFamily="Segoe UI" />
+                                            </Button>
+                                            <Button Tag="center" Width="34" MinWidth="0" Padding="0"
+                                                    Click="DynamicAlign_Click"
+                                                    AutomationProperties.Name="{Binding Strings[AlignCenter]}"
+                                                    ToolTipService.ToolTip="{Binding Strings[AlignCenter]}">
+                                                <TextBlock Text="●" FontSize="14" FontFamily="Segoe UI" />
+                                            </Button>
+                                            <Button Tag="right" Width="34" MinWidth="0" Padding="0"
+                                                    Click="DynamicAlign_Click"
+                                                    AutomationProperties.Name="{Binding Strings[AlignRight]}"
+                                                    ToolTipService.ToolTip="{Binding Strings[AlignRight]}">
+                                                <TextBlock Text="→" FontSize="18" FontFamily="Segoe UI" />
+                                            </Button>
+                                            <Rectangle Width="1" Height="20" Margin="2,0"
+                                                       VerticalAlignment="Center"
+                                                       Fill="{ThemeResource DividerStrokeColorDefaultBrush}" />
+                                            <Button Tag="top" Width="34" MinWidth="0" Padding="0"
+                                                    Click="DynamicVAlign_Click"
+                                                    AutomationProperties.Name="{Binding Strings[AlignTop]}"
+                                                    ToolTipService.ToolTip="{Binding Strings[AlignTop]}">
+                                                <TextBlock Text="↑" FontSize="18" FontFamily="Segoe UI" />
+                                            </Button>
+                                            <Button Tag="center" Width="34" MinWidth="0" Padding="0"
+                                                    Click="DynamicVAlign_Click"
+                                                    AutomationProperties.Name="{Binding Strings[AlignCenter]}"
+                                                    ToolTipService.ToolTip="{Binding Strings[AlignCenter]}">
+                                                <TextBlock Text="●" FontSize="14" FontFamily="Segoe UI" />
+                                            </Button>
+                                            <Button Tag="bottom" Width="34" MinWidth="0" Padding="0"
+                                                    Click="DynamicVAlign_Click"
+                                                    AutomationProperties.Name="{Binding Strings[AlignBottom]}"
+                                                    ToolTipService.ToolTip="{Binding Strings[AlignBottom]}">
+                                                <TextBlock Text="↓" FontSize="18" FontFamily="Segoe UI" />
+                                            </Button>
+                                        </StackPanel>
+                                    </StackPanel>
+
+                                    <StackPanel x:Name="DynamicImageSettingsPanel" Visibility="Collapsed"
+                                                Spacing="4">
+                                        <TextBlock Text="{Binding Strings[ImageFileLabel]}" FontSize="11"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        <ComboBox x:Name="DynamicImageFileCombo" HorizontalAlignment="Stretch"
+                                                  SelectionChanged="DynamicImageFileCombo_SelectionChanged" />
+                                        <TextBlock Text="{Binding Strings[ImageFitLabel]}" FontSize="11"
+                                                   Margin="0,12,0,4"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                            <RadioButton x:Name="DynamicImageFitStretch" Tag="stretch"
+                                                         GroupName="DynamicImageFit" FontSize="11"
+                                                         Content="{Binding Strings[ImageFitStretch]}"
+                                                         Checked="DynamicImageFit_Checked" />
+                                            <RadioButton x:Name="DynamicImageFitContain" Tag="contain"
+                                                         GroupName="DynamicImageFit" FontSize="11"
+                                                         Content="{Binding Strings[ImageFitContain]}"
+                                                         Checked="DynamicImageFit_Checked" />
+                                        </StackPanel>
+                                        <TextBlock Text="{Binding Strings[ImageFitHint]}" FontSize="10"
+                                                   TextWrapping="Wrap" Margin="0,4,0,0"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        <Grid Margin="0,12,0,4">
+                                            <TextBlock Text="{Binding Strings[OpacityLabel]}" FontSize="11"
+                                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                       VerticalAlignment="Center" />
+                                            <TextBox x:Name="DynamicImageAlphaValue" Text="255" Tag="alpha"
+                                                     Width="44" FontSize="11" TextAlignment="Right"
+                                                     Padding="0,2,2,0" BorderThickness="0"
+                                                     Background="Transparent"
+                                                     LostFocus="DynamicNumber_Commit"
+                                                     KeyDown="DynamicNumber_KeyDown"
+                                                     FontWeight="SemiBold" HorizontalAlignment="Right"
+                                                     VerticalAlignment="Center" />
+                                        </Grid>
+                                        <Slider x:Name="DynamicImageAlphaSlider" Minimum="0" Maximum="255"
+                                                ValueChanged="DynamicImageAlphaSlider_ValueChanged" />
+                                    </StackPanel>
+
+                                    <StackPanel x:Name="DynamicChartSettingsPanel" Visibility="Collapsed"
+                                                Spacing="4">
+                                        <TextBlock Text="{Binding Strings[ChartSensorLabel]}" FontSize="11"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        <ComboBox x:Name="DynamicChartSensorCombo" HorizontalAlignment="Stretch"
+                                                  DisplayMemberPath="Title"
+                                                  SelectedValuePath="Id"
+                                                  SelectionChanged="DynamicChartSensorCombo_SelectionChanged" />
+                                        <Grid ColumnSpacing="8" Margin="0,12,0,0">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Spacing="4">
+                                                <TextBlock Text="{Binding Strings[ChartAxisColor]}" FontSize="11"
+                                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                                <Button x:Name="DynamicChartAxisColorButton"
+                                                        Click="DynamicChartAxisColorButton_Click"
+                                                        HorizontalContentAlignment="Left"
+                                                        AutomationProperties.Name="{Binding Strings[ChartAxisColor]}">
+                                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                                        <Border x:Name="DynamicChartAxisColorSwatch" Width="28" Height="18"
+                                                                CornerRadius="3" Background="#00FF9C"
+                                                                BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                                                                BorderThickness="1" />
+                                                        <TextBlock x:Name="DynamicChartAxisColorValue" Text="#00FF9C"
+                                                                   FontSize="10" VerticalAlignment="Center" />
+                                                    </StackPanel>
+                                                </Button>
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="1" Spacing="4">
+                                                <TextBlock Text="{Binding Strings[ChartLineColor]}" FontSize="11"
+                                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                                <Button x:Name="DynamicChartLineColorButton"
+                                                        Click="DynamicChartLineColorButton_Click"
+                                                        HorizontalContentAlignment="Left"
+                                                        AutomationProperties.Name="{Binding Strings[ChartLineColor]}">
+                                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                                        <Border x:Name="DynamicChartLineColorSwatch" Width="28" Height="18"
+                                                                CornerRadius="3" Background="#00FF9C"
+                                                                BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                                                                BorderThickness="1" />
+                                                        <TextBlock x:Name="DynamicChartLineColorValue" Text="#00FF9C"
+                                                                   FontSize="10" VerticalAlignment="Center" />
+                                                    </StackPanel>
+                                                </Button>
+                                            </StackPanel>
+                                        </Grid>
+                                        <Grid ColumnSpacing="12">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <CheckBox x:Name="DynamicChartShowXCheck"
+                                                      Content="{Binding Strings[ChartShowXAxis]}"
+                                                      Click="DynamicChartAxisCheck_Click" />
+                                            <CheckBox Grid.Column="1" x:Name="DynamicChartShowYCheck"
+                                                      Content="{Binding Strings[ChartShowYAxis]}"
+                                                      Click="DynamicChartAxisCheck_Click" />
+                                        </Grid>
+                                        <Grid ColumnSpacing="12" Margin="0,12,0,0">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Spacing="2">
+                                                <Grid>
+                                                    <TextBlock Text="{Binding Strings[ChartAxisWidthLabel]}" FontSize="11"
+                                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                               VerticalAlignment="Center" />
+                                                    <TextBox x:Name="DynamicChartAxisWidthValue" Text="1" Tag="axisWidth"
+                                                             Width="38" FontSize="11" TextAlignment="Right"
+                                                             Padding="0,2,2,0" BorderThickness="0"
+                                                             Background="Transparent"
+                                                             LostFocus="DynamicNumber_Commit"
+                                                             KeyDown="DynamicNumber_KeyDown"
+                                                             HorizontalAlignment="Right"
+                                                             VerticalAlignment="Center" />
+                                                </Grid>
+                                                <Slider x:Name="DynamicChartAxisWidthSlider" Minimum="1" Maximum="8"
+                                                        ValueChanged="DynamicChartWidthSlider_ValueChanged" />
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="1" Spacing="2">
+                                                <Grid>
+                                                    <TextBlock Text="{Binding Strings[ChartLineWidthLabel]}" FontSize="11"
+                                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                               VerticalAlignment="Center" />
+                                                    <TextBox x:Name="DynamicChartLineWidthValue" Text="2" Tag="lineWidth"
+                                                             Width="38" FontSize="11" TextAlignment="Right"
+                                                             Padding="0,2,2,0" BorderThickness="0"
+                                                             Background="Transparent"
+                                                             LostFocus="DynamicNumber_Commit"
+                                                             KeyDown="DynamicNumber_KeyDown"
+                                                             HorizontalAlignment="Right"
+                                                             VerticalAlignment="Center" />
+                                                </Grid>
+                                                <Slider x:Name="DynamicChartLineWidthSlider" Minimum="1" Maximum="8"
+                                                        ValueChanged="DynamicChartWidthSlider_ValueChanged" />
+                                            </StackPanel>
+                                        </Grid>
+                                        <Grid ColumnSpacing="12" Margin="0,12,0,0">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Spacing="2">
+                                                <TextBlock Text="{Binding Strings[ChartMinLabel]}" FontSize="11"
+                                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                                <Border Height="28" CornerRadius="4" Width="64"
+                                                        HorizontalAlignment="Left"
+                                                        Background="{ThemeResource ControlFillColorDefaultBrush}"
+                                                        BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                                                        BorderThickness="1">
+                                                    <TextBox x:Name="DynamicChartMinValue" Text="0" Tag="min"
+                                                             TextAlignment="Center" Width="64"
+                                                             Padding="0,2,0,0" BorderThickness="0"
+                                                             Background="Transparent"
+                                                             LostFocus="DynamicChartRange_Commit"
+                                                             KeyDown="DynamicChartRange_KeyDown" FontSize="11"
+                                                             FontWeight="SemiBold" />
+                                                </Border>
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="1" Spacing="2">
+                                                <TextBlock Text="{Binding Strings[ChartMaxLabel]}" FontSize="11"
+                                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                                <Border Height="28" CornerRadius="4" Width="64"
+                                                        HorizontalAlignment="Left"
+                                                        Background="{ThemeResource ControlFillColorDefaultBrush}"
+                                                        BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                                                        BorderThickness="1">
+                                                    <TextBox x:Name="DynamicChartMaxValue" Text="" Tag="max"
+                                                             TextAlignment="Center" Width="64"
+                                                             Padding="0,2,0,0" BorderThickness="0"
+                                                             Background="Transparent"
+                                                             PlaceholderText="auto"
+                                                             LostFocus="DynamicChartRange_Commit"
+                                                             KeyDown="DynamicChartRange_KeyDown" FontSize="11"
+                                                             FontWeight="SemiBold" />
+                                                </Border>
+                                            </StackPanel>
+                                        </Grid>
+                                        <TextBlock Text="{Binding Strings[ChartHint]}" FontSize="10"
+                                                   TextWrapping="Wrap"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    </StackPanel>
+
+                                    <StackPanel x:Name="DynamicCommonPanel" Visibility="Collapsed"
+                                                Spacing="4">
                                         <Grid ColumnSpacing="12" Margin="0,12,0,0">
                                             <Grid.ColumnDefinitions>
                                                 <ColumnDefinition Width="*" />
@@ -1462,50 +1695,6 @@
                                                         ValueChanged="DynamicSizeSlider_ValueChanged" />
                                             </StackPanel>
                                         </Grid>
-                                        <TextBlock Text="{Binding Strings[Alignment]}" FontSize="11"
-                                                   Margin="0,12,0,4"
-                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                        <StackPanel Orientation="Horizontal" Spacing="2" HorizontalAlignment="Left">
-                                            <Button Tag="left" Width="34" MinWidth="0" Padding="0"
-                                                    Click="DynamicAlign_Click"
-                                                    AutomationProperties.Name="{Binding Strings[AlignLeft]}"
-                                                    ToolTipService.ToolTip="{Binding Strings[AlignLeft]}">
-                                                <TextBlock Text="←" FontSize="18" FontFamily="Segoe UI" />
-                                            </Button>
-                                            <Button Tag="center" Width="34" MinWidth="0" Padding="0"
-                                                    Click="DynamicAlign_Click"
-                                                    AutomationProperties.Name="{Binding Strings[AlignCenter]}"
-                                                    ToolTipService.ToolTip="{Binding Strings[AlignCenter]}">
-                                                <TextBlock Text="●" FontSize="14" FontFamily="Segoe UI" />
-                                            </Button>
-                                            <Button Tag="right" Width="34" MinWidth="0" Padding="0"
-                                                    Click="DynamicAlign_Click"
-                                                    AutomationProperties.Name="{Binding Strings[AlignRight]}"
-                                                    ToolTipService.ToolTip="{Binding Strings[AlignRight]}">
-                                                <TextBlock Text="→" FontSize="18" FontFamily="Segoe UI" />
-                                            </Button>
-                                            <Rectangle Width="1" Height="20" Margin="2,0"
-                                                       VerticalAlignment="Center"
-                                                       Fill="{ThemeResource DividerStrokeColorDefaultBrush}" />
-                                            <Button Tag="top" Width="34" MinWidth="0" Padding="0"
-                                                    Click="DynamicVAlign_Click"
-                                                    AutomationProperties.Name="{Binding Strings[AlignTop]}"
-                                                    ToolTipService.ToolTip="{Binding Strings[AlignTop]}">
-                                                <TextBlock Text="↑" FontSize="18" FontFamily="Segoe UI" />
-                                            </Button>
-                                            <Button Tag="center" Width="34" MinWidth="0" Padding="0"
-                                                    Click="DynamicVAlign_Click"
-                                                    AutomationProperties.Name="{Binding Strings[AlignCenter]}"
-                                                    ToolTipService.ToolTip="{Binding Strings[AlignCenter]}">
-                                                <TextBlock Text="●" FontSize="14" FontFamily="Segoe UI" />
-                                            </Button>
-                                            <Button Tag="bottom" Width="34" MinWidth="0" Padding="0"
-                                                    Click="DynamicVAlign_Click"
-                                                    AutomationProperties.Name="{Binding Strings[AlignBottom]}"
-                                                    ToolTipService.ToolTip="{Binding Strings[AlignBottom]}">
-                                                <TextBlock Text="↓" FontSize="18" FontFamily="Segoe UI" />
-                                            </Button>
-                                        </StackPanel>
                                         <StackPanel x:Name="DynamicCenterPanel" Visibility="Collapsed"
                                                     Spacing="4">
                                             <Button HorizontalAlignment="Stretch" Margin="0,8,0,0"

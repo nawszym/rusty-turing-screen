@@ -7,10 +7,18 @@
 - One DYNAMIC widget per project with three editable pages and 30-second
   rotation on the panel. Empty pages are skipped, a manual page change restarts
   the countdown and the tab pauses rotation while it is open.
-- Inner elements: `GPU %`, `GPU TEMP`, `CPU %`, `CPU TEMP`, `MEMORY %` and free
-  text, edited on a full-canvas artboard (480x320 / 320x480) that mirrors the
-  editor 1:1, including toolbar, Add widget flyout, gestures, layers and
-  inspector.
+- Inner elements use the editor widget catalogue: text, image, line chart and
+  every sensor widget, edited on a full-canvas artboard (480x320 / 320x480) that
+  mirrors the editor 1:1, including toolbar, Add widget flyout, gestures, layers
+  and inspector.
+- The DYNAMIC inspector has the editor's text, image and chart panels plus a
+  shared position/size/centre block. Image edits file, scaling and opacity;
+  chart edits sensor, axis and line colours, widths, axes and Y range.
+- Pages written by older releases keep loading: `gpu.usage`, `gpu.temp`,
+  `cpu.usage`, `cpu.temp` and `ram.used_pct` are resolved as aliases for the
+  matching catalogue sensor without rewriting `dynamic.json`.
+- The renderer uses one `draw_element` primitive for the main canvas and DYNAMIC,
+  so an inner widget renders exactly like its editor counterpart.
 - `stretch` fills the widget frame with independent X and Y factors and keeps
   glyph sizes; `scale` keeps the aspect ratio, centres the design and scales
   glyphs. Both keep centred and right-aligned text inside the frame.

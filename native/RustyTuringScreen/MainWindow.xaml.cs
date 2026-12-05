@@ -204,13 +204,6 @@ public sealed class DynamicGhostRow
     public string EyeText { get; set; } = "Hide";
 }
 
-public sealed class DynamicCatalogItem
-{
-    public string Kind { get; set; } = "";
-    public string Title { get; set; } = "";
-    public string Description { get; set; } = "";
-}
-
 public sealed class ChartSensorChoice
 {
     public string Id { get; set; } = "";
@@ -295,7 +288,7 @@ public sealed partial class MainWindow : Window
     private bool _suppressDynamicMode;
     private bool _refreshingDynamicList;
     private readonly List<DynamicElementRow> _dynamicRows = new();
-    private readonly List<DynamicCatalogItem> _dynamicCatalog = new();
+    private readonly List<WidgetCatalogGroup> _dynamicGroups = new();
     private DynamicDragState? _dynamicDrag;
     private readonly List<Border> _dynamicHandles = new();
     private readonly List<UIElement> _dynamicGuides = new();
@@ -1950,11 +1943,21 @@ public sealed partial class MainWindow : Window
         if (rebuildList) RefreshDynamicList();
         var element = FindDynamicSelected();
         var hasSelection = element is not null;
+        var kind = hasSelection
+            && element!.Value.TryGetProperty("type", out var kindValue)
+            && kindValue.ValueKind == JsonValueKind.String
+                ? kindValue.GetString() ?? "" : "";
+        var isImage = kind == "image";
+        var isChart = kind == "linegraph";
+        var isText = hasSelection && !isImage && !isChart;
         DynamicInspectorTitle.Text = hasSelection
-            ? DynamicKindTitle(element!.Value.GetProperty("type").GetString() ?? "")
+            ? DynamicKindTitle(kind)
             : LocalizationService.Get("NoSelection");
         DynamicNoSelectionText.Visibility = hasSelection ? Visibility.Collapsed : Visibility.Visible;
-        DynamicTextSettingsPanel.Visibility = hasSelection ? Visibility.Visible : Visibility.Collapsed;
+        DynamicTextSettingsPanel.Visibility = isText ? Visibility.Visible : Visibility.Collapsed;
+        DynamicImageSettingsPanel.Visibility = isImage ? Visibility.Visible : Visibility.Collapsed;
+        DynamicChartSettingsPanel.Visibility = isChart ? Visibility.Visible : Visibility.Collapsed;
+        DynamicCommonPanel.Visibility = hasSelection ? Visibility.Visible : Visibility.Collapsed;
         DynamicCenterPanel.Visibility = hasSelection ? Visibility.Visible : Visibility.Collapsed;
         RefreshDynamicFrames();
         RefreshDynamicHitTargets();
@@ -1968,112 +1971,168 @@ public sealed partial class MainWindow : Window
             var row = _dynamicRows.FirstOrDefault(item => item.Id == _selectedDynamicId);
             if (row is not null) row.Subtitle = DynamicRowSubtitle(data);
         }
-        var kind = data.TryGetProperty("type", out var kindValue)
-            && kindValue.ValueKind == JsonValueKind.String ? kindValue.GetString() ?? "" : "";
         _loadingDynamic = true;
         try
         {
             var props = data.TryGetProperty("props", out var p) ? p : default;
-            DynamicTextInput.IsEnabled = kind == "text";
-            DynamicTextInput.Text = props.ValueKind == JsonValueKind.Object
-                && props.TryGetProperty("text", out var text)
-                && text.ValueKind == JsonValueKind.String
-                    ? text.GetString() ?? "" : kind == "text" ? "" : DynamicPlaceholder(kind);
-            var size = props.ValueKind == JsonValueKind.Object
-                && props.TryGetProperty("size", out var sizeValue)
-                && sizeValue.ValueKind == JsonValueKind.Number ? sizeValue.GetInt32() : 16;
-            DynamicSizeValue.Text = size.ToString();
-            DynamicSizeSlider.Value = Math.Clamp(size, 8, 160);
-            var colour = props.ValueKind == JsonValueKind.Object
-                && props.TryGetProperty("color", out var color)
-                && color.ValueKind == JsonValueKind.String
-                    ? color.GetString() ?? "#FFFFFF" : "#FFFFFF";
-            DynamicColorValue.Text = colour.ToUpperInvariant();
-            DynamicColorSwatch.Background = new SolidColorBrush(ParseColor(colour, 255));
+            if (isText)
+            {
+                DynamicTextInput.IsEnabled = kind == "text";
+                DynamicTextInput.Text = props.ValueKind == JsonValueKind.Object
+                    && props.TryGetProperty("text", out var text)
+                    && text.ValueKind == JsonValueKind.String
+                        ? text.GetString() ?? "" : kind == "text" ? "" : DynamicPlaceholder(kind);
+                var size = props.ValueKind == JsonValueKind.Object
+                    && props.TryGetProperty("size", out var sizeValue)
+                    && sizeValue.ValueKind == JsonValueKind.Number ? sizeValue.GetInt32() : 16;
+                DynamicSizeValue.Text = size.ToString(CultureInfo.InvariantCulture);
+                DynamicSizeSlider.Value = Math.Clamp(size, 8, 160);
+                var colour = props.ValueKind == JsonValueKind.Object
+                    && props.TryGetProperty("color", out var color)
+                    && color.ValueKind == JsonValueKind.String
+                        ? color.GetString() ?? "#FFFFFF" : "#FFFFFF";
+                DynamicColorValue.Text = colour.ToUpperInvariant();
+                DynamicColorSwatch.Background = new SolidColorBrush(ParseColor(colour, 255));
+            }
+            else if (isImage)
+            {
+                if (DynamicImageFileCombo.ItemsSource is null) LoadImages();
+                var path = ElementProp(data, "path", "");
+                if (!string.Equals(DynamicImageFileCombo.SelectedItem as string, path,
+                        StringComparison.Ordinal))
+                    DynamicImageFileCombo.SelectedItem = path;
+                DynamicImageFitStretch.IsChecked =
+                    ElementProp(data, "fit", "contain") == "stretch";
+                DynamicImageFitContain.IsChecked = !DynamicImageFitStretch.IsChecked;
+                var alpha = (int)Math.Clamp(ElementNumber(data, "alpha", 255), 0, 255);
+                DynamicImageAlphaSlider.Value = alpha;
+                DynamicImageAlphaValue.Text = alpha.ToString(CultureInfo.InvariantCulture);
+            }
+            else if (isChart)
+            {
+                if (DynamicChartSensorCombo.ItemsSource is null)
+                {
+                    LoadChartSensors();
+                    DynamicChartSensorCombo.ItemsSource = _chartSensors;
+                }
+                var bind = ElementProp(data, "bind", "cpu.usage");
+                if (DynamicChartSensorCombo.SelectedItem is not ChartSensorChoice selected
+                    || !string.Equals(selected.Id, bind, StringComparison.Ordinal))
+                    DynamicChartSensorCombo.SelectedItem = _chartSensors.FirstOrDefault(
+                        choice => string.Equals(choice.Id, bind, StringComparison.Ordinal));
+                DynamicChartShowXCheck.IsChecked = ElementBool(data, "showXAxis", true);
+                DynamicChartShowYCheck.IsChecked = ElementBool(data, "showYAxis", true);
+                DynamicChartAxisWidthSlider.Value = Math.Clamp(
+                    ElementNumber(data, "axisWidth", 1), 1, 8);
+                DynamicChartLineWidthSlider.Value = Math.Clamp(
+                    ElementNumber(data, "lineWidth", 2), 1, 8);
+                DynamicChartAxisWidthValue.Text = Math.Round(DynamicChartAxisWidthSlider.Value)
+                    .ToString(CultureInfo.InvariantCulture);
+                DynamicChartLineWidthValue.Text = Math.Round(DynamicChartLineWidthSlider.Value)
+                    .ToString(CultureInfo.InvariantCulture);
+                ShowSwatch(DynamicChartAxisColorSwatch, DynamicChartAxisColorValue,
+                    ElementProp(data, "axisColor", "#00FF9C"),
+                    (int)Math.Clamp(ElementNumber(data, "axisAlpha", 255), 0, 255));
+                ShowSwatch(DynamicChartLineColorSwatch, DynamicChartLineColorValue,
+                    ElementProp(data, "lineColor", "#00FF9C"),
+                    (int)Math.Clamp(ElementNumber(data, "lineAlpha", 255), 0, 255));
+                var min = ElementNumber(data, "min", 0.0);
+                DynamicChartMinValue.Text = min.ToString("0.##", CultureInfo.InvariantCulture);
+                DynamicChartMaxValue.Text = props.ValueKind == JsonValueKind.Object
+                    && props.TryGetProperty("max", out var max)
+                    && max.ValueKind == JsonValueKind.Number
+                        ? max.GetDouble().ToString("0.##", CultureInfo.InvariantCulture)
+                        : "";
+            }
+
             var x = data.TryGetProperty("x", out var xv) && xv.ValueKind == JsonValueKind.Number ? xv.GetInt32() : 0;
             var y = data.TryGetProperty("y", out var yv) && yv.ValueKind == JsonValueKind.Number ? yv.GetInt32() : 0;
             var w = data.TryGetProperty("w", out var wv) && wv.ValueKind == JsonValueKind.Number ? wv.GetInt32() : 96;
             var h = data.TryGetProperty("h", out var hv) && hv.ValueKind == JsonValueKind.Number ? hv.GetInt32() : 20;
-            DynamicXValue.Text = x.ToString();
-            DynamicYValue.Text = y.ToString();
+            DynamicXValue.Text = x.ToString(CultureInfo.InvariantCulture);
+            DynamicYValue.Text = y.ToString(CultureInfo.InvariantCulture);
             DynamicXSlider.Value = Math.Clamp(x, 0, (int)DynamicXSlider.Maximum);
             DynamicYSlider.Value = Math.Clamp(y, 0, (int)DynamicYSlider.Maximum);
-            DynamicWValue.Text = w.ToString();
-            DynamicHValue.Text = h.ToString();
+            DynamicWValue.Text = w.ToString(CultureInfo.InvariantCulture);
+            DynamicHValue.Text = h.ToString(CultureInfo.InvariantCulture);
             DynamicWSlider.Value = Math.Clamp(w, 8, (int)DynamicWSlider.Maximum);
             DynamicHSlider.Value = Math.Clamp(h, 8, (int)DynamicHSlider.Maximum);
         }
         finally { _loadingDynamic = false; }
     }
 
-    private static string DynamicPlaceholder(string kind) => kind switch
-    {
-        "gpu.usage" => "{gpu0.usage}",
-        "gpu.temp" => "{gpu0.temp}",
-        "cpu.usage" => "{cpu.usage}",
-        "cpu.temp" => "{cpu.temp}",
-        "ram.used_pct" => "{ram.used_pct}",
-        _ => "Text",
-    };
-
     private void BuildDynamicFlyout()
     {
-        _dynamicCatalog.Clear();
-        foreach (var kind in new[] { "gpu.usage", "gpu.temp", "cpu.usage", "cpu.temp",
-                     "ram.used_pct", "text" })
-        {
-            _dynamicCatalog.Add(new DynamicCatalogItem
-            {
-                Kind = kind,
-                Title = DynamicKindTitle(kind),
-                Description = kind == "text"
-                    ? LocalizationService.Get("WidgetTextDesc")
-                    : LocalizationService.Get("DynamicSensorDesc"),
-            });
-        }
-        var template = (DataTemplate?)DynamicFlyoutRoot.Resources["DynamicFlyoutItemTemplate"];
-        var list = new ListView
-        {
-            SelectionMode = ListViewSelectionMode.Single,
-            Padding = new Thickness(0),
-            ItemTemplate = template,
-            ItemsSource = _dynamicCatalog.ToList(),
-        };
-        list.SelectionChanged += DynamicFlyoutList_SelectionChanged;
-        ScrollViewer.SetVerticalScrollBarVisibility(list, ScrollBarVisibility.Disabled);
+        _dynamicGroups.Clear();
         DynamicFlyoutGroups.Children.Clear();
-        DynamicFlyoutGroups.Children.Add(new Expander
+        var catalog = RustNative.DynamicKindsList(out var error);
+        if (error is not null) ShowStatus(error, InfoBarSeverity.Error);
+        if (catalog.Count == 0) return;
+
+        var template = (DataTemplate?)DynamicFlyoutRoot.Resources["DynamicFlyoutItemTemplate"];
+        foreach (var category in catalog.Select(widget => widget.Category).Distinct())
         {
-            Header = new TextBlock
+            var items = catalog.Where(widget => widget.Category == category)
+                .Select(widget => new WidgetCatalogItem
+                {
+                    Kind = widget.Kind,
+                    Title = LocalizationService.Get("Widget" + CatalogKey(widget.Kind) + "Title"),
+                    Description = LocalizationService.Get(
+                        "Widget" + CatalogKey(widget.Kind) + "Desc"),
+                }).ToList();
+            var group = new WidgetCatalogGroup
             {
-                Text = LocalizationService.Get("DynamicWidgetGroup"),
-                FontSize = 13,
-                FontWeight = FontWeights.SemiBold,
-            },
-            Content = list,
-            IsExpanded = true,
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-        });
+                Title = LocalizationService.Get("WidgetCategory" + CatalogKey(category)),
+                Items = items,
+            };
+            var list = new ListView
+            {
+                SelectionMode = ListViewSelectionMode.Single,
+                Padding = new Thickness(0),
+                ItemTemplate = template,
+                ItemsSource = items,
+            };
+            list.SelectionChanged += DynamicFlyoutList_SelectionChanged;
+            ScrollViewer.SetVerticalScrollBarVisibility(list, ScrollBarVisibility.Disabled);
+            group.FlyoutList = list;
+            group.FlyoutExpander = new Expander
+            {
+                Header = new TextBlock
+                {
+                    Text = group.Title, FontSize = 13, FontWeight = FontWeights.SemiBold,
+                },
+                Content = list,
+                IsExpanded = category == "text",
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+            };
+            _dynamicGroups.Add(group);
+            DynamicFlyoutGroups.Children.Add(group.FlyoutExpander);
+        }
     }
 
     private void FilterDynamicCatalog(string query)
     {
         var text = query.Trim();
-        var matches = _dynamicCatalog.Where(item => text.Length == 0
-            || item.Title.Contains(text, StringComparison.OrdinalIgnoreCase)
-            || item.Description.Contains(text, StringComparison.OrdinalIgnoreCase)
-            || item.Kind.Contains(text, StringComparison.OrdinalIgnoreCase)).ToList();
-        if (DynamicFlyoutGroups.Children.FirstOrDefault() is Expander expander
-            && expander.Content is ListView list)
+        var total = 0;
+        foreach (var group in _dynamicGroups)
         {
-            list.ItemsSource = matches;
-            expander.Visibility = matches.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+            var matches = group.Items.Where(item => text.Length == 0
+                || item.Title.Contains(text, StringComparison.OrdinalIgnoreCase)
+                || item.Description.Contains(text, StringComparison.OrdinalIgnoreCase)
+                || item.Kind.Contains(text, StringComparison.OrdinalIgnoreCase)
+                || group.Title.Contains(text, StringComparison.OrdinalIgnoreCase)).ToList();
+            total += matches.Count;
+            if (group.FlyoutList is not null) group.FlyoutList.ItemsSource = matches;
+            if (group.FlyoutExpander is not null)
+                group.FlyoutExpander.Visibility = matches.Count == 0
+                    ? Visibility.Collapsed : Visibility.Visible;
         }
-        DynamicFlyoutEmpty.Visibility = matches.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        DynamicFlyoutEmpty.Visibility = total == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void DynamicAddButton_Click(object sender, RoutedEventArgs e)
     {
+        BuildDynamicFlyout();
         DynamicWidgetSearchBox.Text = "";
         FilterDynamicCatalog("");
     }
@@ -2086,7 +2145,7 @@ public sealed partial class MainWindow : Window
 
     private void DynamicFlyoutList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (!_initialized || e.AddedItems.FirstOrDefault() is not DynamicCatalogItem item) return;
+        if (!_initialized || e.AddedItems.FirstOrDefault() is not WidgetCatalogItem item) return;
         if (sender is ListView list) list.SelectedItem = null;
         DynamicAddInnerElement(item.Kind);
         DynamicAddFlyout.Hide();
@@ -2759,19 +2818,6 @@ public sealed partial class MainWindow : Window
         RefreshDynamicStatus();
     }
 
-    private void DynamicAdd_Click(object sender, RoutedEventArgs e)
-    {
-        if (!_initialized || sender is not Button { Tag: string kind }) return;
-        var added = RustNative.DynamicAddElement(_dynamicJson, kind, _dynamicPage, out var error);
-        if (added is null)
-        {
-            ShowStatus(error ?? "Cannot add the element.", InfoBarSeverity.Error);
-            return;
-        }
-        _selectedDynamicId = added.Value.Id;
-        ApplyDynamicJson(added.Value.Json);
-    }
-
     private void DynamicRemove_Click(object sender, RoutedEventArgs e)
     {
         if (!_initialized || _selectedDynamicId is null) return;
@@ -2798,12 +2844,16 @@ public sealed partial class MainWindow : Window
         if (!_initialized || _loadingDynamic || _selectedDynamicId is null
             || sender is not TextBox box || box.Tag is not string key) return;
         if (!int.TryParse(box.Text.Trim(), out var value)) { RefreshDynamicInspector(); return; }
-        var patch = key == "size"
-            ? JsonSerializer.Serialize(new { props = new { size = Math.Clamp(value, 1, 160) } })
-            : key is "x" or "y" or "w" or "h"
-                ? JsonSerializer.Serialize(new Dictionary<string, object>
-                    { [key] = key is "w" or "h" ? Math.Max(1, value) : value })
-                : "{}";
+        var patch = key switch
+        {
+            "size" => JsonSerializer.Serialize(new { props = new { size = Math.Clamp(value, 1, 160) } }),
+            "alpha" => JsonSerializer.Serialize(new { props = new { alpha = Math.Clamp(value, 0, 255) } }),
+            "axisWidth" or "lineWidth" => JsonSerializer.Serialize(new
+                { props = new Dictionary<string, object> { [key] = Math.Clamp(value, 1, 8) } }),
+            "x" or "y" or "w" or "h" => JsonSerializer.Serialize(new Dictionary<string, object>
+                { [key] = key is "w" or "h" ? Math.Max(1, value) : value }),
+            _ => "{}",
+        };
         if (patch != "{}") ApplyDynamicPatch(patch);
     }
 
@@ -2826,6 +2876,117 @@ public sealed partial class MainWindow : Window
             }));
         };
         new Flyout { Content = picker }.ShowAt(DynamicColorButton);
+    }
+
+    private void DynamicImageFileCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_initialized || _loadingDynamic || _selectedDynamicId is null
+            || sender is not ComboBox { SelectedItem: string file }) return;
+        ApplyDynamicPatch(JsonSerializer.Serialize(new { props = new { path = file } }));
+    }
+
+    private void DynamicImageFit_Checked(object sender, RoutedEventArgs e)
+    {
+        if (!_initialized || _loadingDynamic || _selectedDynamicId is null
+            || sender is not RadioButton { IsChecked: true, Tag: string fit }) return;
+        ApplyDynamicPatch(JsonSerializer.Serialize(new { props = new { fit } }));
+    }
+
+    private void DynamicImageAlphaSlider_ValueChanged(object sender,
+        RangeBaseValueChangedEventArgs e)
+    {
+        if (!_initialized || _loadingDynamic || _selectedDynamicId is null) return;
+        ApplyDynamicPatch(JsonSerializer.Serialize(new
+            { props = new { alpha = (int)Math.Round(e.NewValue) } }));
+    }
+
+    private void DynamicChartSensorCombo_SelectionChanged(object sender,
+        SelectionChangedEventArgs e)
+    {
+        if (!_initialized || _loadingDynamic || _selectedDynamicId is null
+            || sender is not ComboBox { SelectedItem: ChartSensorChoice choice }) return;
+        ApplyDynamicPatch(JsonSerializer.Serialize(new { props = new { bind = choice.Id } }));
+    }
+
+    private void DynamicChartAxisCheck_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_initialized || _loadingDynamic || _selectedDynamicId is null
+            || sender is not CheckBox check) return;
+        var key = ReferenceEquals(check, DynamicChartShowXCheck) ? "showXAxis" : "showYAxis";
+        var patch = JsonSerializer.Serialize(new
+            { props = new Dictionary<string, object> { [key] = check.IsChecked == true } });
+        ApplyDynamicPatch(patch);
+    }
+
+    private void DynamicChartWidthSlider_ValueChanged(object sender,
+        RangeBaseValueChangedEventArgs e)
+    {
+        if (!_initialized || _loadingDynamic || _selectedDynamicId is null) return;
+        var key = ReferenceEquals(sender, DynamicChartAxisWidthSlider) ? "axisWidth" : "lineWidth";
+        var current = FindDynamicSelected();
+        if (current is not null
+            && Math.Abs(ElementNumber(current.Value, key, 0) - e.NewValue) < 0.01) return;
+        ApplyDynamicPatch(JsonSerializer.Serialize(new
+            { props = new Dictionary<string, object> { [key] = (int)Math.Round(e.NewValue) } }));
+    }
+
+    private void DynamicChartRange_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key != Windows.System.VirtualKey.Enter) return;
+        DynamicChartRange_Commit(sender, new RoutedEventArgs());
+        e.Handled = true;
+    }
+
+    /// <summary>Commits the chart Y range. An empty maximum restores auto scaling.</summary>
+    private void DynamicChartRange_Commit(object sender, RoutedEventArgs e)
+    {
+        if (!_initialized || _loadingDynamic || _selectedDynamicId is null
+            || sender is not TextBox box || box.Tag is not string key) return;
+        object? value = null;
+        if (double.TryParse(box.Text.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture,
+                out var number))
+            value = number;
+        else if (key == "min")
+            value = 0.0;
+        else if (box.Text.Trim().Length > 0)
+        {
+            RefreshDynamicInspector();
+            return;
+        }
+        ApplyDynamicPatch(JsonSerializer.Serialize(new
+            { props = new Dictionary<string, object?> { [key] = value } }));
+    }
+
+    private void DynamicChartAxisColorButton_Click(object sender, RoutedEventArgs e)
+        => ShowDynamicColorPicker(DynamicChartAxisColorButton, "axisColor", "axisAlpha");
+
+    private void DynamicChartLineColorButton_Click(object sender, RoutedEventArgs e)
+        => ShowDynamicColorPicker(DynamicChartLineColorButton, "lineColor", "lineAlpha");
+
+    /// <summary>Chart colour picker for the DYNAMIC inspector (same UX as the editor).</summary>
+    private void ShowDynamicColorPicker(Button anchor, string colorKey, string alphaKey)
+    {
+        if (!_initialized || _selectedDynamicId is null) return;
+        var element = FindDynamicSelected();
+        if (element is null) return;
+        var hex = ElementProp(element.Value, colorKey, "#00FF9C");
+        var alpha = (int)Math.Clamp(ElementNumber(element.Value, alphaKey, 255), 0, 255);
+        var picker = new ColorPicker { Color = ParseColor(hex, alpha) };
+        picker.ColorChanged += (_, args) =>
+        {
+            if (_loadingDynamic || _selectedDynamicId is null) return;
+            var chosen = args.NewColor;
+            var patch = JsonSerializer.Serialize(new
+            {
+                props = new Dictionary<string, object>
+                {
+                    [colorKey] = $"#{chosen.R:X2}{chosen.G:X2}{chosen.B:X2}",
+                    [alphaKey] = chosen.A,
+                },
+            });
+            ApplyDynamicPatch(patch);
+        };
+        new Flyout { Content = picker }.ShowAt(anchor);
     }
 
     private void ApplyDynamicPatch(string patch, bool rebuildList = false)
@@ -3148,14 +3309,31 @@ public sealed partial class MainWindow : Window
         => string.Concat(value.Split('-').Select(part => part.Length == 0
             ? "" : char.ToUpperInvariant(part[0]) + part[1..]));
 
-    private static string DynamicKindTitle(string kind) => kind switch
+    private static string DynamicKindTitle(string kind)
     {
-        "gpu.usage" => "GPU %",
-        "gpu.temp" => "GPU TEMP",
-        "cpu.usage" => "CPU %",
-        "cpu.temp" => "CPU TEMP",
-        "ram.used_pct" => "MEMORY %",
-        _ => "TEXT",
+        // Legacy dot-style kinds map to their catalogue entry for the title.
+        var catalogKind = kind switch
+        {
+            "gpu.usage" => "sensor-gpu-usage",
+            "gpu.temp" => "sensor-gpu-temp",
+            "cpu.usage" => "sensor-cpu-usage",
+            "cpu.temp" => "sensor-cpu-temp",
+            "ram.used_pct" => "sensor-ram-used-pct",
+            _ => kind,
+        };
+        var key = "Widget" + CatalogKey(catalogKind) + "Title";
+        var title = LocalizationService.Get(key);
+        return title == key ? "TEXT" : title;
+    }
+
+    private static string DynamicPlaceholder(string kind) => kind switch
+    {
+        "gpu.usage" => "{gpu0.usage}",
+        "gpu.temp" => "{gpu0.temp}",
+        "cpu.usage" => "{cpu.usage}",
+        "cpu.temp" => "{cpu.temp}",
+        "ram.used_pct" => "{ram.used_pct}",
+        _ => "Text",
     };
 
     private void BuildWidgetFlyout()
@@ -4170,6 +4348,8 @@ public sealed partial class MainWindow : Window
             });
         }
         ChartSensorCombo.ItemsSource = _chartSensors;
+        // The DYNAMIC inspector reuses the same sensor list.
+        if (_initialized) DynamicChartSensorCombo.ItemsSource = _chartSensors;
     }
 
     private void LoadImages()
@@ -4183,6 +4363,9 @@ public sealed partial class MainWindow : Window
             _images.Clear();
             _images.AddRange(images);
             ImageFileCombo.ItemsSource = _images.Select(image => image.File).ToList();
+            // The DYNAMIC inspector reuses the same image store.
+            if (_initialized)
+                DynamicImageFileCombo.ItemsSource = _images.Select(image => image.File).ToList();
             ImagesGrid.ItemsSource = _images.Select(image => new ImageAssetView
             {
                 File = image.File,

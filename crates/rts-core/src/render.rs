@@ -10,7 +10,7 @@ use ab_glyph::{point, Font, FontArc, Glyph, PxScale, ScaleFont};
 use chrono::{DateTime, Local};
 use serde_json::Value;
 
-use crate::dynamic::{DynamicConfig, INNER_KINDS};
+use crate::dynamic::DynamicConfig;
 use crate::project::{canvas_size, parse_hex_color, Project};
 use std::fs;
 use crate::protocol::rgb565;
@@ -462,9 +462,245 @@ fn bound_value(props: &Value, key: &str, default: f32, snapshot: Option<&SensorS
     prop_f32(props, key, default)
 }
 
-/// Draws one page of the DYNAMIC widget. Inner elements are all text and are
-/// stored in design units; stretch uses independent X/Y factors with unchanged
-/// glyph sizes, scale uses one uniform factor for both positions and glyphs.
+/// Draws one widget into `frame`. Shared by the main canvas and the DYNAMIC
+/// sub-canvas, so both surfaces use exactly the same primitives, alignment
+/// and sensor bindings. `font_scale` keeps glyphs unchanged in stretch mode
+/// (1.0) and scales them with the uniform factor in scale mode. `default_color`
+/// and `default_size` differ because DYNAMIC sits on a black design space.
+#[allow(clippy::too_many_arguments)]
+fn draw_element(
+    frame: &mut Framebuffer,
+    kind: &str,
+    props: &Value,
+    x: i32, y: i32, w: u32, h: u32,
+    font_scale: f32,
+    default_color: &str,
+    default_size: f32,
+    assets_dir: &str,
+    snapshot: Option<&SensorSnapshot>,
+    fonts: &mut HashMap<String, FontArc>,
+) {
+    match kind {
+        "rect" => {
+            let color = prop_color(props, "color", default_color);
+            frame.fill_rect(x, y, w, h, color);
+            if props.get("outline").and_then(Value::as_bool).unwrap_or(false) {
+                frame.outline_rect(x, y, w, h, color);
+            }
+        }
+        "line" => {
+            let color = prop_color(props, "color", default_color);
+            frame.line(x, y, x + w as i32, y + h as i32, color);
+        }
+        "text" => {
+            let raw = prop_str(props, "text", "");
+            draw_text(
+                frame, &raw, props, x, y, w, h, font_scale, default_color,
+                default_size, assets_dir, snapshot, fonts,
+            );
+        }
+        "image" => {
+            let name = prop_str(props, "path", "");
+            if !name.is_empty() {
+                let path = Path::new(assets_dir).join("Images").join(name);
+                if let Ok(image) = image::open(&path) {
+                    let fit = prop_str(props, "fit", "contain");
+                    let widget_alpha = prop_u32(props, "alpha", 255).min(255);
+                    let (ox, oy, iw, ih) = image_rect(
+                        image.width(), image.height(), w, h, &fit,
+                    );
+                    let resized = image.resize_exact(
+                        iw, ih, image::imageops::FilterType::Triangle,
+                    ).to_rgba8();
+                    for (px, py, pixel) in resized.enumerate_pixels() {
+                        // The PNG's own alpha and the widget opacity both
+                        // apply. Zero coverage leaves lower layers intact.
+                        let coverage = (pixel[3] as f32 / 255.0)
+                            * (widget_alpha as f32 / 255.0);
+                        if coverage <= 0.0 { continue; }
+                        let target_x = x + ox + px as i32;
+                        let target_y = y + oy + py as i32;
+                        let color = rgb565(pixel[0], pixel[1], pixel[2]);
+                        if coverage >= 0.999 {
+                            frame.set(target_x, target_y, color);
+                        } else {
+                            frame.blend(target_x, target_y, color, coverage);
+                        }
+                    }
+                }
+            }
+        }
+        "progress" => {
+            let color = prop_color(props, "color", default_color);
+            let background_color = prop_color(props, "background", "#FFFFFF");
+            frame.fill_rect(x, y, w, h, background_color);
+            let min = prop_f32(props, "min", 0.0);
+            let max = prop_f32(props, "max", 100.0);
+            let value = bound_value(props, "value", 0.0, snapshot);
+            let fraction = if max > min { ((value - min) / (max - min)).clamp(0.0, 1.0) } else { 0.0 };
+            if props.get("vertical").and_then(Value::as_bool).unwrap_or(false) {
+                let filled = (h as f32 * fraction).round() as u32;
+                frame.fill_rect(x, y + h as i32 - filled as i32, w, filled, color);
+            } else {
+                let filled = (w as f32 * fraction).round() as u32;
+                frame.fill_rect(x, y, filled, h, color);
+            }
+            if props.get("outline").and_then(Value::as_bool).unwrap_or(false) {
+                frame.outline_rect(x, y, w, h, color);
+            }
+        }
+        "radial" => {
+            let color = prop_color(props, "color", default_color);
+            let radius = prop_u32(props, "radius", h.min(w) / 2).max(1) as i32;
+            let thickness = prop_u32(props, "bar_width", 6).max(1) as i32;
+            let start = prop_f32(props, "start_angle", 120.0);
+            let end = prop_f32(props, "end_angle", 60.0);
+            let min = prop_f32(props, "min", 0.0);
+            let max = prop_f32(props, "max", 100.0);
+            let value = bound_value(props, "value", 0.0, snapshot);
+            let fraction = if max > min { ((value - min) / (max - min)).clamp(0.0, 1.0) } else { 0.0 };
+            let sweep = if end >= start { end - start } else { end + 360.0 - start };
+            let center_x = x + w as i32 / 2;
+            let center_y = y + h as i32 / 2;
+            let ring = radius - thickness / 2;
+            let mut angle = start;
+            while angle <= start + sweep * fraction {
+                let radians = angle.to_radians();
+                let px = center_x + (radians.cos() * ring as f32).round() as i32;
+                let py = center_y + (radians.sin() * ring as f32).round() as i32;
+                frame.disc(px, py, thickness / 2, color);
+                angle += 1.0;
+            }
+            let center_text = resolve_text(&prop_str(props, "center_text", ""), snapshot);
+            if !center_text.is_empty() {
+                let name = prop_str(props, "font", "");
+                let path = font_path(assets_dir, &name);
+                let Ok(font) = cached_font(&path) else { return; };
+                let size = (prop_f32(props, "size", 16.0) * font_scale).max(1.0);
+                frame.text(&font, &center_text, center_x - w as i32 / 4, center_y, size, color);
+            }
+        }
+        "linegraph" => {
+            let legacy_color = prop_str(props, "color", "#00FF9C");
+            let line_color = prop_color(props, "lineColor", &legacy_color);
+            let axis_color = prop_color(props, "axisColor", &legacy_color);
+            let line_alpha = prop_u32(props, "lineAlpha", 255).min(255) as f32 / 255.0;
+            let axis_alpha = prop_u32(props, "axisAlpha", 255).min(255) as f32 / 255.0;
+            let min = prop_f32(props, "min", 0.0);
+            let explicit_max = props.get("max").and_then(Value::as_f64)
+                .map(|value| value as f32);
+            let sensor_id = props.get("bind").and_then(Value::as_str).unwrap_or("");
+            let mut values: Vec<f32> = match (sensor_id.is_empty(), snapshot) {
+                (false, Some(snapshot)) if snapshot.numeric(sensor_id).is_some() =>
+                    snapshot.history(sensor_id).into_iter().map(|value| value as f32).collect(),
+                _ => props.get("values")
+                    .and_then(Value::as_array)
+                    .map(|items| items.iter().filter_map(Value::as_f64)
+                        .map(|value| value as f32).collect())
+                    .unwrap_or_default(),
+            };
+            if values.len() > CHART_POINTS {
+                let skip = values.len() - CHART_POINTS;
+                values.drain(..skip);
+            }
+            let max = chart_y_max(sensor_id, &values, explicit_max, min);
+            let line_width = prop_u32(props, "lineWidth", 2).max(1);
+            let axis_width = prop_u32(props, "axisWidth", 1).max(1);
+            let scale = |value: f32| -> i32 {
+                let clamped = value.clamp(min, max);
+                y + h as i32
+                    - ((clamped - min) / (max - min).max(0.001) * h as f32).round() as i32
+            };
+            if values.len() > 1 {
+                for index in 1..values.len() {
+                    frame.thick_line_coverage(
+                        x + chart_x(index - 1, values.len(), w),
+                        scale(values[index - 1]),
+                        x + chart_x(index, values.len(), w),
+                        scale(values[index]),
+                        line_color,
+                        line_width,
+                        line_alpha,
+                    );
+                }
+            }
+            if props.get("showXAxis").and_then(Value::as_bool).unwrap_or(true) {
+                frame.thick_line_coverage(
+                    x, y + h as i32 - 1, x + w as i32 - 1, y + h as i32 - 1,
+                    axis_color, axis_width, axis_alpha,
+                );
+            }
+            if props.get("showYAxis").and_then(Value::as_bool).unwrap_or(true) {
+                frame.thick_line_coverage(
+                    x, y, x, y + h as i32 - 1, axis_color, axis_width, axis_alpha,
+                );
+            }
+        }
+        _ => {
+            // Sensor catalogue kinds and the legacy dot-style aliases all
+            // render as text. An explicit `text` wins so a page can add a
+            // label around the value; otherwise use the sensor placeholder.
+            let raw = match props.get("text").and_then(Value::as_str) {
+                Some(text) if !text.is_empty() => text.to_owned(),
+                _ => crate::dynamic::inner_placeholder(kind).unwrap_or_default(),
+            };
+            if !raw.is_empty() {
+                draw_text(
+                    frame, &raw, props, x, y, w, h, font_scale,
+                    default_color, default_size, assets_dir, snapshot, fonts,
+                );
+            }
+        }
+    }
+}
+
+/// Text primitive shared by `text` and every sensor kind.
+#[allow(clippy::too_many_arguments)]
+fn draw_text(
+    frame: &mut Framebuffer,
+    raw: &str,
+    props: &Value,
+    x: i32, y: i32, w: u32, h: u32,
+    font_scale: f32,
+    default_color: &str,
+    default_size: f32,
+    assets_dir: &str,
+    snapshot: Option<&SensorSnapshot>,
+    fonts: &mut HashMap<String, FontArc>,
+) {
+    if raw.is_empty() { return; }
+    let text = resolve_text(raw, snapshot);
+    let name = prop_str(props, "font", "");
+    let path = font_path(assets_dir, &name);
+    let font = if let Some(font) = fonts.get(&name) {
+        font
+    } else {
+        let Ok(loaded) = cached_font(&path) else { return; };
+        fonts.entry(name.clone()).or_insert(loaded)
+    };
+    let color = prop_color(props, "color", default_color);
+    let size = (prop_f32(props, "size", default_size) * font_scale).max(1.0);
+    let scale = PxScale::from(size);
+    let scaled = font.as_scaled(scale);
+    let advance = text_advance(font, size, &text);
+    let draw_x = match prop_str(props, "align", "left").as_str() {
+        "center" => x + ((w as f32 - advance) / 2.0).round() as i32,
+        "right" => x + (w as f32 - advance).round() as i32,
+        _ => x,
+    };
+    let line_height = scaled.ascent() - scaled.descent();
+    let draw_y = match prop_str(props, "valign", "top").as_str() {
+        "center" => y + ((h as f32 - line_height) / 2.0).round() as i32,
+        "bottom" => y + h as i32 - line_height.round() as i32,
+        _ => y,
+    };
+    frame.text(font, &text, draw_x, draw_y, size, color);
+}
+
+/// Draws one page of the DYNAMIC widget. Inner elements are stored in design
+/// units; stretch uses independent X/Y factors with unchanged glyph sizes,
+/// scale uses one uniform factor for both positions and glyphs.
+#[allow(clippy::too_many_arguments)]
 fn draw_dynamic(
     frame: &mut Framebuffer,
     config: &DynamicConfig,
@@ -497,44 +733,10 @@ fn draw_dynamic(
         // centred and right-aligned text outside the widget.
         let pw = (element.w as f32 * fx).round().max(1.0) as u32;
         let ph = (element.h as f32 * fy).round().max(1.0) as u32;
-        let raw = if element.kind == "text" {
-            prop_str(&element.props, "text", "")
-        } else {
-            INNER_KINDS.iter()
-                .find(|(kind, _)| *kind == element.kind)
-                .map(|(_, placeholder)| (*placeholder).to_owned())
-                .unwrap_or_default()
-        };
-        if raw.is_empty() { continue; }
-        let text = resolve_text(&raw, snapshot);
-        let name = prop_str(&element.props, "font", "");
-        let path = font_path(assets_dir, &name);
-        let font = if let Some(font) = fonts.get(&name) {
-            font
-        } else {
-            let loaded = match cached_font(&path) {
-                Ok(font) => font,
-                Err(_) => continue,
-            };
-            fonts.entry(name.clone()).or_insert(loaded)
-        };
-        let color = prop_color(&element.props, "color", "#FFFFFF");
-        let size = (prop_f32(&element.props, "size", 16.0) * content_scale).max(1.0);
-        let scale = PxScale::from(size);
-        let scaled = font.as_scaled(scale);
-        let advance = text_advance(font, size, &text);
-        let draw_x = match prop_str(&element.props, "align", "left").as_str() {
-            "center" => px + ((pw as f32 - advance) / 2.0).round() as i32,
-            "right" => px + (pw as f32 - advance).round() as i32,
-            _ => px,
-        };
-        let line_height = scaled.ascent() - scaled.descent();
-        let draw_y = match prop_str(&element.props, "valign", "top").as_str() {
-            "center" => py + ((ph as f32 - line_height) / 2.0).round() as i32,
-            "bottom" => py + ph as i32 - line_height.round() as i32,
-            _ => py,
-        };
-        frame.text(font, &text, draw_x, draw_y, size, color);
+        draw_element(
+            frame, &element.kind, &element.props, px, py, pw, ph,
+            content_scale, "#FFFFFF", 16.0, assets_dir, snapshot, fonts,
+        );
     }
 }
 
@@ -598,200 +800,21 @@ fn draw_project_elements(
         if skip_dynamic && element.kind == "dynamic" {
             continue;
         }
-        let (x, y, w, h) = (element.x, element.y, element.w, element.h);
-        match element.kind.as_str() {
-            "rect" => {
-                let color = prop_color(&element.props, "color", "#000000");
-                frame.fill_rect(x, y, w, h, color);
-                if element.props.get("outline").and_then(Value::as_bool).unwrap_or(false) {
-                    frame.outline_rect(x, y, w, h, color);
-                }
+        if element.kind == "dynamic" {
+            if let Some((config, page)) = dynamic {
+                draw_dynamic(
+                    frame, config, page, element.x, element.y, element.w, element.h,
+                    snapshot, assets_dir, fonts,
+                );
             }
-            "line" => {
-                let color = prop_color(&element.props, "color", "#000000");
-                frame.line(x, y, x + w as i32, y + h as i32, color);
-            }
-            "image" => {
-                let name = prop_str(&element.props, "path", "");
-                if !name.is_empty() {
-                    let path = Path::new(assets_dir).join("Images").join(name);
-                    if let Ok(image) = image::open(&path) {
-                        let fit = prop_str(&element.props, "fit", "contain");
-                        let widget_alpha = prop_u32(&element.props, "alpha", 255).min(255);
-                        let (ox, oy, iw, ih) = image_rect(
-                            image.width(), image.height(), w, h, &fit,
-                        );
-                        let resized = image.resize_exact(
-                            iw, ih, image::imageops::FilterType::Triangle,
-                        ).to_rgba8();
-                        for (px, py, pixel) in resized.enumerate_pixels() {
-                            // The PNG's own alpha and the widget opacity both
-                            // apply. Zero coverage leaves lower layers intact.
-                            let coverage = (pixel[3] as f32 / 255.0)
-                                * (widget_alpha as f32 / 255.0);
-                            if coverage <= 0.0 { continue; }
-                            let target_x = x + ox + px as i32;
-                            let target_y = y + oy + py as i32;
-                            let color = rgb565(pixel[0], pixel[1], pixel[2]);
-                            if coverage >= 0.999 {
-                                frame.set(target_x, target_y, color);
-                            } else {
-                                frame.blend(target_x, target_y, color, coverage);
-                            }
-                        }
-                    }
-                }
-            }
-            "text" => {
-                let name = prop_str(&element.props, "font", "");
-                let path = font_path(assets_dir, &name);
-                let font = if let Some(font) = fonts.get(&name) {
-                    font
-                } else {
-                    let Ok(font) = cached_font(&path) else { continue };
-                    fonts.entry(name.clone()).or_insert(font)
-                };
-                let color = prop_color(&element.props, "color", "#000000");
-                let size = prop_f32(&element.props, "size", 20.0);
-                let text = resolve_text(&prop_str(&element.props, "text", ""), snapshot);
-
-                // Match the WinUI preview: text is aligned inside the frame.
-                let scale = PxScale::from(size.max(1.0));
-                let scaled = font.as_scaled(scale);
-                let advance = text_advance(font, size, &text);
-                let draw_x = match prop_str(&element.props, "align", "left").as_str() {
-                    "center" => x + ((w as f32 - advance) / 2.0).round() as i32,
-                    "right" => x + (w as f32 - advance).round() as i32,
-                    _ => x,
-                };
-                let ascent = scaled.ascent();
-                let descent = scaled.descent();
-                let line_height = ascent - descent;
-                // Framebuffer::text() adds `ascent` to reach the baseline, so
-                // this value is the TOP of the line box, not the baseline.
-                let draw_y = match prop_str(&element.props, "valign", "top").as_str() {
-                    "center" => y + ((h as f32 - line_height) / 2.0).round() as i32,
-                    "bottom" => y + h as i32 - line_height.round() as i32,
-                    _ => y,
-                };
-                frame.text(font, &text, draw_x, draw_y, size, color);
-            }
-            "progress" => {
-                let color = prop_color(&element.props, "color", "#000000");
-                let background_color = prop_color(&element.props, "background", "#FFFFFF");
-                frame.fill_rect(x, y, w, h, background_color);
-                let min = prop_f32(&element.props, "min", 0.0);
-                let max = prop_f32(&element.props, "max", 100.0);
-                let value = bound_value(&element.props, "value", 0.0, snapshot);
-                let fraction = if max > min { ((value - min) / (max - min)).clamp(0.0, 1.0) } else { 0.0 };
-                if element.props.get("vertical").and_then(Value::as_bool).unwrap_or(false) {
-                    let filled = (h as f32 * fraction).round() as u32;
-                    frame.fill_rect(x, y + h as i32 - filled as i32, w, filled, color);
-                } else {
-                    let filled = (w as f32 * fraction).round() as u32;
-                    frame.fill_rect(x, y, filled, h, color);
-                }
-                if element.props.get("outline").and_then(Value::as_bool).unwrap_or(false) {
-                    frame.outline_rect(x, y, w, h, color);
-                }
-            }
-            "radial" => {
-                let color = prop_color(&element.props, "color", "#000000");
-                let radius = prop_u32(&element.props, "radius", h.min(w) / 2).max(1) as i32;
-                let thickness = prop_u32(&element.props, "bar_width", 6).max(1) as i32;
-                let start = prop_f32(&element.props, "start_angle", 120.0);
-                let end = prop_f32(&element.props, "end_angle", 60.0);
-                let min = prop_f32(&element.props, "min", 0.0);
-                let max = prop_f32(&element.props, "max", 100.0);
-                let value = bound_value(&element.props, "value", 0.0, snapshot);
-                let fraction = if max > min { ((value - min) / (max - min)).clamp(0.0, 1.0) } else { 0.0 };
-                let sweep = if end >= start { end - start } else { end + 360.0 - start };
-                let center_x = x + w as i32 / 2;
-                let center_y = y + h as i32 / 2;
-                let ring = radius - thickness / 2;
-                let mut angle = start;
-                while angle <= start + sweep * fraction {
-                    let radians = angle.to_radians();
-                    let px = center_x + (radians.cos() * ring as f32).round() as i32;
-                    let py = center_y + (radians.sin() * ring as f32).round() as i32;
-                    frame.disc(px, py, thickness / 2, color);
-                    angle += 1.0;
-                }
-                let center_text = resolve_text(&prop_str(&element.props, "center_text", ""), snapshot);
-                if !center_text.is_empty() {
-                    let name = prop_str(&element.props, "font", "");
-                    let path = font_path(assets_dir, &name);
-                    let Ok(font) = cached_font(&path) else { continue };
-                    let size = prop_f32(&element.props, "size", 16.0);
-                    frame.text(&font, &center_text, center_x - w as i32 / 4, center_y, size, color);
-                }
-            }
-            "linegraph" => {
-                let legacy_color = prop_str(&element.props, "color", "#00FF9C");
-                let line_color = prop_color(&element.props, "lineColor", &legacy_color);
-                let axis_color = prop_color(&element.props, "axisColor", &legacy_color);
-                let line_alpha = prop_u32(&element.props, "lineAlpha", 255).min(255) as f32 / 255.0;
-                let axis_alpha = prop_u32(&element.props, "axisAlpha", 255).min(255) as f32 / 255.0;
-                let min = prop_f32(&element.props, "min", 0.0);
-                let explicit_max = element.props.get("max").and_then(Value::as_f64)
-                    .map(|value| value as f32);
-                let sensor_id = element.props.get("bind").and_then(Value::as_str).unwrap_or("");
-                let mut values: Vec<f32> = match (sensor_id.is_empty(), snapshot) {
-                    (false, Some(snapshot)) if snapshot.numeric(sensor_id).is_some() =>
-                        snapshot.history(sensor_id).into_iter().map(|value| value as f32).collect(),
-                    _ => element.props.get("values")
-                        .and_then(Value::as_array)
-                        .map(|items| items.iter().filter_map(Value::as_f64)
-                            .map(|value| value as f32).collect())
-                        .unwrap_or_default(),
-                };
-                if values.len() > CHART_POINTS {
-                    let skip = values.len() - CHART_POINTS;
-                    values.drain(..skip);
-                }
-                let max = chart_y_max(sensor_id, &values, explicit_max, min);
-                let line_width = prop_u32(&element.props, "lineWidth", 2).max(1);
-                let axis_width = prop_u32(&element.props, "axisWidth", 1).max(1);
-                let scale = |value: f32| -> i32 {
-                    let clamped = value.clamp(min, max);
-                    y + h as i32
-                        - ((clamped - min) / (max - min).max(0.001) * h as f32).round() as i32
-                };
-                if values.len() > 1 {
-                    for index in 1..values.len() {
-                        frame.thick_line_coverage(
-                            x + chart_x(index - 1, values.len(), w),
-                            scale(values[index - 1]),
-                            x + chart_x(index, values.len(), w),
-                            scale(values[index]),
-                            line_color,
-                            line_width,
-                            line_alpha,
-                        );
-                    }
-                }
-                if element.props.get("showXAxis").and_then(Value::as_bool).unwrap_or(true) {
-                    frame.thick_line_coverage(
-                        x, y + h as i32 - 1, x + w as i32 - 1, y + h as i32 - 1,
-                        axis_color, axis_width, axis_alpha,
-                    );
-                }
-                if element.props.get("showYAxis").and_then(Value::as_bool).unwrap_or(true) {
-                    frame.thick_line_coverage(
-                        x, y, x, y + h as i32 - 1, axis_color, axis_width, axis_alpha,
-                    );
-                }
-            }
-            "dynamic" => {
-                if let Some((config, page)) = dynamic {
-                    draw_dynamic(
-                        frame, config, page, x, y, w, h,
-                        snapshot, assets_dir, fonts,
-                    );
-                }
-            }
-            _ => {}
+            continue;
         }
+        draw_element(
+            frame, &element.kind, &element.props,
+            element.x, element.y, element.w, element.h,
+            1.0, "#000000", 20.0,
+            assets_dir, snapshot, fonts,
+        );
     }
 }
 
@@ -1117,6 +1140,83 @@ mod tests {
         assert!(painted(0) > 0, "page 1 should draw text");
         assert_eq!(painted(1), 0, "empty page should draw nothing");
         assert!(painted(2) > 0, "page 3 should draw text");
+    }
+
+    #[test]
+    fn dynamic_renders_every_catalogue_kind() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let assets = std::env::temp_dir().join(format!("rts-dyn-kinds-{nanos}"));
+        let images = assets.join("Images");
+        let fonts = assets.join("Fonts");
+        fs::create_dir_all(&images).unwrap();
+        fs::create_dir_all(&fonts).unwrap();
+        fs::copy(
+            Path::new(&bundled_fonts_dir()).join("Fonts/NotoSans-Regular.ttf"),
+            fonts.join("NotoSans-Regular.ttf"),
+        ).unwrap();
+        image::RgbImage::from_pixel(8, 8, image::Rgb([255, 255, 255]))
+            .save(images.join("dot.png")).unwrap();
+        let assets_dir = assets.to_string_lossy().into_owned();
+
+        let project = r##"{
+            "schema_version": 1, "name": "AllKinds", "author": "test",
+            "background": "#000000", "orientation": "portrait", "brightness": 80,
+            "elements": [{
+                "id": "dyn1", "type": "dynamic", "x": 0, "y": 0, "w": 320, "h": 480,
+                "z": 0, "visible": true, "props": { "file": "dynamic.json" }
+            }]
+        }"##;
+
+        for widget in crate::dynamic::inner_kinds() {
+            let mut config = crate::dynamic::DynamicConfig::default();
+            let mut props = crate::dynamic::inner_default_props(&widget.kind);
+            if widget.kind == "image" {
+                props["path"] = serde_json::json!("dot.png");
+            }
+            let (w, h) = crate::dynamic::inner_default_box(&widget.kind);
+            config.pages[0].elements.push(crate::dynamic::DynamicElement {
+                id: "dyn:one".to_owned(),
+                kind: widget.kind.clone(),
+                x: 8, y: 8, w, h, props,
+            });
+            let frame = render_project_with_sensors_dynamic(
+                project, &assets_dir, None, Some((&config, 0)),
+            ).unwrap();
+            assert!(
+                frame.rgb565.iter().any(|pixel| *pixel != 0x0000),
+                "DYNAMIC kind '{}' should paint pixels",
+                widget.kind,
+            );
+        }
+        fs::remove_dir_all(&assets).ok();
+    }
+
+    #[test]
+    fn legacy_dynamic_sensor_kind_renders_like_the_catalogue_kind() {
+        let project = r##"{
+            "schema_version": 1, "name": "Legacy", "author": "test",
+            "background": "#000000", "orientation": "portrait", "brightness": 80,
+            "elements": [{
+                "id": "dyn1", "type": "dynamic", "x": 0, "y": 0, "w": 320, "h": 480,
+                "z": 0, "visible": true, "props": { "file": "dynamic.json" }
+            }]
+        }"##;
+        let render = |kind: &str| -> Vec<u16> {
+            let mut config = crate::dynamic::DynamicConfig::default();
+            config.pages[0].elements.push(crate::dynamic::DynamicElement {
+                id: "dyn:one".to_owned(),
+                kind: kind.to_owned(),
+                x: 8, y: 8, w: 96, h: 20,
+                props: serde_json::json!({
+                    "size": 16, "color": "#FFFFFF", "align": "left", "valign": "top"
+                }),
+            });
+            render_project_with_sensors_dynamic(
+                project, &bundled_fonts_dir(), None, Some((&config, 0)),
+            ).unwrap().rgb565
+        };
+        assert_eq!(render("gpu.temp"), render("sensor-gpu-temp"));
     }
 
     #[test]

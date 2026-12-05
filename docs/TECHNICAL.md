@@ -48,8 +48,15 @@ widget's own `props.alpha`. Charts take the last 20 samples from a 32-sample FIF
 ## DYNAMIC widget
 
 `dynamic.rs` owns the model: `DynamicConfig` with exactly three `DynamicPage`s,
-each a list of `DynamicElement`s (`gpu.usage`, `gpu.temp`, `cpu.usage`,
-`cpu.temp`, `ram.used_pct`, `text`). `DynamicConfig::base_size(landscape)` is
+each a list of `DynamicElement`s. The accepted kinds are derived from
+`project::supported_widgets()` minus the nested `dynamic` widget: `text`,
+`image`, `linegraph` and every `sensor-*` entry. Older files that stored the
+sensor id as the kind (`gpu.usage`, `gpu.temp`, `cpu.usage`, `cpu.temp`,
+`ram.used_pct`) are resolved through `LEGACY_INNER_KINDS`, so they keep loading
+and rendering without a forced migration. `inner_default_props` and
+`inner_default_box` are the single source for new elements and mirror the
+editor's defaults, with 16 px white text and left/top alignment on the black
+design space. `DynamicConfig::base_size(landscape)` is
 the full logical canvas, 480x320 or 320x480, and `apply_orientation()` forces
 that on load, so a `dynamic.json` written for an older 300x225 design space is
 upgraded in memory without losing element positions.
@@ -59,7 +66,10 @@ The file lives next to `project.json`, so every project carries its own pages.
 copy `dynamic.json` with the project. A project without the file gets three
 empty pages; the file is created as soon as the first inner element exists.
 
-`render.rs::draw_dynamic` maps design coordinates into the widget frame:
+`render.rs::draw_dynamic` maps design coordinates into the widget frame. Both
+surfaces share `draw_element`, the same primitive used by `draw_project_elements`
+for rect, line, image, text, progress, radial, chart and sensor widgets, so an
+inner widget renders exactly like its editor counterpart:
 
 - `stretch` uses `sx = w / base_width`, `sy = h / base_height` for positions and
   the element box, while glyph sizes stay unchanged.
@@ -67,7 +77,10 @@ empty pages; the file is created as soon as the first inner element exists.
   glyphs too.
 
 Both paths keep centred and right-aligned text inside the widget frame, which a
-renderer test covers.
+renderer test covers. `font_scale` is 1.0 for the editor and the stretched
+DYNAMIC surface, and the uniform factor for a scaled DYNAMIC page. Defaults
+differ per surface: black text at 20 px on the main canvas, white text at 16 px
+inside DYNAMIC.
 
 The runtime owns the page and the countdown: `set_dynamic_page` (manual change),
 `set_dynamic_editing` (tab opened or closed) and the tick loop, which advances
@@ -85,6 +98,14 @@ widget frame on the main canvas only decides where that design appears. The
 single-instance rule is enforced in `project.rs` and in the UI: once a DYNAMIC
 element exists, the Add widget entry is disabled and the tab always targets
 that element; removing it hides the tab and returns to the editor.
+
+The DYNAMIC Add flyout is built from `rts_dynamic_kinds`, grouped by catalogue
+category with the editor's localized `Widget*Title`/`Widget*Desc` strings. The
+inspector has separate text/sensor, image, chart and common panels. The image
+panel reuses the shared image store, the chart panel reuses the editor's numeric
+sensor list and colour picker, and every edit still goes through
+`rts_dynamic_set_element`. Legacy dot-style kinds map to the catalogue title and
+placeholder for display, but the stored `kind` is left untouched.
 
 `render.rs::render_dynamic_edit_preview` composes the editor-only ghost stack:
 the main canvas without the DYNAMIC widget, then every inactive page, both at a
