@@ -296,6 +296,25 @@ internal static class RustNative
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl, EntryPoint = "rts_dynamic_set_config")]
     private static extern IntPtr DynamicSetConfig([MarshalAs(UnmanagedType.LPUTF8Str)] string json);
 
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl, EntryPoint = "rts_streamers_configure")]
+    private static extern IntPtr StreamersConfigureNative(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string platform,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string clientId,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string clientSecret);
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl, EntryPoint = "rts_streamers_set_interval")]
+    private static extern IntPtr StreamersSetIntervalNative(int intervalMs);
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl, EntryPoint = "rts_streamers_refresh")]
+    private static extern IntPtr StreamersRefreshNative();
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl, EntryPoint = "rts_streamers_check")]
+    private static extern IntPtr StreamersCheckNative(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string platform);
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl, EntryPoint = "rts_streamers_status")]
+    private static extern IntPtr StreamersStatusNative();
+
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl, EntryPoint = "rts_render_bgra_dynamic")]
     private static extern IntPtr RenderBgraDynamicNative(
         [MarshalAs(UnmanagedType.LPUTF8Str)] string jsonData,
@@ -716,6 +735,23 @@ internal static class RustNative
 
     public static bool DynamicSetConfig(string json, out string? error)
         => Call(() => DynamicSetConfig(json), out error) is not null;
+
+    public static string? StreamersConfigure(string platform, string clientId, string clientSecret,
+        out string? error)
+        => Call(() => StreamersConfigureNative(platform, clientId, clientSecret), out error);
+
+    public static string? StreamersSetInterval(uint intervalMs, out string? error)
+        => Call(() => StreamersSetIntervalNative((int)Math.Clamp(intervalMs, 15_000u, 300_000u)),
+            out error);
+
+    public static string? StreamersRefresh(out string? error)
+        => Call(StreamersRefreshNative, out error);
+
+    public static string? StreamersCheck(string platform, out string? error)
+        => Call(() => StreamersCheckNative(platform), out error);
+
+    public static string? StreamersStatus(out string? error)
+        => Call(StreamersStatusNative, out error);
 
     public static bool RenderBgraDynamic(string json, string dynamicJson, int page,
         string assetsDir, byte[] buffer, out string? error)

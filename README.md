@@ -41,6 +41,7 @@ The panel is silent: it does not answer HELLO probes. The app speaks Rev A / `TU
 | **Frames & snapping** | Blue outline resizes X and Y independently; red outline scales proportionally. Snap to canvas and other widgets' edges and centres with red dashed guides. |
 | **Widgets** | Text with editable content and `{sensor.id}` / `{time:hh:mm:ss}` placeholders; image with PNG alpha and opacity; a universal sensor chart with configurable source. |
 | **DYNAMIC pages** | One rotating widget with three pages, each using the full widget catalogue. Edit it on a full-canvas artboard that mirrors the editor, with 25% ghost previews, cross-layer guides and the same inspector. |
+| **STREAMERS** | Twitch and Kick live badges and full-page "went live" notifications driven by the official APIs, with cached circular avatars and timed notification pages. |
 | **Sensors** | AMD only: GPU via ADLX, CPU temperature via LibreHardwareMonitor, CPU/RAM/disk/network via `sysinfo`, GPU usage via WDDM to match Task Manager. |
 | **Assets** | Shared font and image stores in `%APPDATA%\RustyTuring`, with refresh buttons and file watchers. |
 | **Tray runtime** | Keeps the panel updated from `currently_deployed` on a 1/2/5 s tick, skips identical frames, handles brightness and exits cleanly with `ToBlack` + `ScreenOff`. |
@@ -55,6 +56,8 @@ Widgets are added from **+ Add widget** on the preview bar.
 - **Chart** — a line chart of the last 20 readings from any numeric sensor. Percentage sensors use a fixed 0..100 Y scale; temperatures have a 100 floor; other metrics use a padded dynamic max. Axis and line colours, widths, W/H and centring are editable.
 - **Time / Date / CPU / GPU / Memory / Disk / Network / System** — text widgets pre-bound to a live sensor. The chart sensor picker uses the same friendly titles.
 - **DYNAMIC** - one rotating widget with three editable pages. Each page uses the same widget catalogue as the editor: text, image, line chart and every sensor widget. Only one DYNAMIC widget is allowed per project; it opens its own tab that mirrors the editor 1:1 at the full 480 × 320 or 320 × 480 canvas, and it stores its pages in a `dynamic.json` next to the project.
+- **NOTIFICATIONS** - a full-page Twitch alert. Any DYNAMIC page that contains it stops rotating and appears only when one of its logins goes live. File it on one of the three pages, choose `Text beside avatar` or `Text below avatar`, and edit the message, font, size, colour and duration.
+- **IS LIVE?** - one to four Twitch logins as circular avatars, with a red ring while offline and a green ring while live. The frame ratio picks a row, a column or a 2 x 2 grid; resizing the box scales the avatars.
 
 ## DYNAMIC pages
 
@@ -73,6 +76,58 @@ The **DYNAMIC** tab appears in the sidebar as soon as a DYNAMIC widget exists an
 - Alignment guides work across layers. While an inner element is dragged, red dashed lines snap it to the canvas and to the edges and centres of every visible ghost - the main canvas and the other pages. A layer whose eye is off is hidden and never attracts the element.
 - The inspector ends with the same **Center on canvas**, **Center H** and **Center V** buttons as the editor, so an inner element can be centred without dragging.
 - Edits are coalesced to one repaint per frame and the ghost stack is cached in Rust, so sliders, colour picking and typing stay responsive.
+
+## STREAMERS
+
+The **STREAMERS** category adds two widgets that watch Twitch and Kick side by side. Both use the official APIs with application credentials, so there is no per-user sign-in and no browser window.
+
+The program ships **no** credentials for either platform. Every user registers their own free application and the app only ever talks to the platform with those per-user credentials.
+
+### Twitch
+
+1. Open the Twitch developer console (the **Create your own Twitch app** link in the settings card) and register an application. Any name and any OAuth redirect URL such as `http://localhost` are fine.
+2. Paste its **Client ID** and **Client Secret** into **App Settings > Twitch streamers**.
+3. Press **Save and test**. The status line reports how many logins are being watched.
+
+### Kick
+
+1. Open `kick.com/settings/developer` (the **Create your own Kick app** link in the settings card). Two-factor authentication is required. Any redirect URL such as `http://localhost` is fine.
+2. Paste its **Client ID** and **Client Secret** into **App Settings > Kick streamers**.
+3. Press **Save and test**.
+
+Both secrets are encrypted with Windows DPAPI for the current user and never leave the PC. One poll interval, 15 to 300 seconds and 30 by default, is shared by both platforms. Statuses are requested only for the names that a deployed project actually uses.
+
+### Streamer rows
+
+Each STREAMERS widget stores a list of streamers. Add one with **+**, type the channel name, and tick **Kick** to watch that name on Kick instead of Twitch. The same widget can mix both platforms, so a Twitch login and a Kick login with the same nickname are two separate entries. **x** removes a row. Older projects that stored plain comma-separated logins keep working as an empty list; re-add the streamers once.
+
+### NOTIFICATIONS
+
+A notification is a normal DYNAMIC page containing a NOTIFICATIONS widget.
+
+- A page with a NOTIFICATIONS widget is excluded from the 30-second rotation. It is shown only when one of that widget's streamers starts a stream.
+- The alert stays for the widget's own duration (5 to 600 seconds, default 30), then the panel returns to the previous page and the rotation continues.
+- Layouts are `Text beside avatar` and `Text below avatar`. The avatar is circular and comes from the platform; offline it is the dimmed placeholder.
+- The message uses `{nickname}` for the platform display name, for example `{nickname} went live`. Font, size, colour and opacity match the text widget.
+- Several streamers can be listed per widget (up to 8). A trigger shows the first notification page that watches that platform and login.
+- When several streamers go live at once, the alerts queue up and play one after the other. The queue is bounded and duplicate streamers are coalesced.
+- Changing the page by hand, or opening the DYNAMIC tab, cancels the active alert and clears the queue.
+
+### IS LIVE?
+
+A passive indicator with no notification behaviour:
+
+- One to four streamers. Layout is `Automatic`, `Row`, `Column` or `2 x 2 grid`; automatic picks by the frame ratio.
+- The red ring means offline, the green ring means live. Offline avatars are dimmed.
+- Resizing the frame scales the avatars and the ring thickness; the circles stay round.
+
+### Behaviour and offline safety
+
+- The editor preview is always a static offline placeholder: no network call is made while editing.
+- The tray runtime polls both platforms in its own thread. The render and COM threads never wait for the network.
+- Avatars are cached in `%APPDATA%\RustyTuring\Streamers` as `twitch_<login>.png` and `kick_<login>.png`. Kick profile pictures are fetched even for offline channels. PNG, JPEG, WebP and GIF pictures decode; Kick serves WebP.
+- A missing credential, an expired token, a rate limit or a bad login never breaks the panel: statuses fall back to offline and the placeholder avatar is drawn. A failure on one platform never marks the other offline.
+- Requests are app-scoped: each streamer is resolved once per interval, and the interval respects both platforms' rate limits.
 
 
 ## Asset libraries
@@ -96,7 +151,7 @@ Selecting an asset in the inspector references it by file name. Deploy copies th
 - Windows 11 (Windows 10 19041+ also works)
 - Rust (stable) and .NET 8 SDK to build
 - Windows App SDK 2.7.0 (restored by NuGet)
-- The published 1.1 release is self-contained: it includes the .NET 8 and Windows App SDK runtimes, and `rts_ffi.dll` links the C runtime statically - no separate VC++ Redistributable needed
+- The published 1.2 release is self-contained: it includes the .NET 8 and Windows App SDK runtimes, and `rts_ffi.dll` links the C runtime statically - no separate VC++ Redistributable needed
 
 ### Build and run
 
@@ -141,7 +196,7 @@ Windows session shutdown and `ProcessExit` use the same screen-off path, with a 
 
 ## Verification
 
-1. `cargo test --workspace` - 62 core + 1 FFI tests, no warnings.
+1. `cargo test --workspace` - 88 core + 3 FFI tests, no warnings.
 2. `dotnet build .\native\RustyTuringScreen\RustyTuringScreen.csproj` - 0 errors, 0 warnings.
 3. `cargo run -p rts-cli -- sensors` - compare `cpu.usage` and `ram.used_pct` with Task Manager, and `gpu0.usage` with the busiest WDDM GPU engine.
 4. Use `test-pattern` on the physical COM3 panel before changing protocol code.
@@ -151,12 +206,12 @@ Windows session shutdown and `ProcessExit` use the same screen-off path, with a 
 
 ```text
 crates/
-  rts-core/src/       device, protocol, renderer, project, sensors, runtime, geometry, assets
+  rts-core/src/       device, protocol, renderer, project, sensors, runtime, geometry, assets, presence
   rts-cli/src/        detect | test-pattern | sensors | validate | preview | deploy
   rts-ffi/src/        the C ABI bridge (rts_* + rts_free_string)
 native/RustyTuringScreen/
   MainWindow.xaml(.cs), RustNative.cs, TrayIcon.cs, LhmSensorBridge.cs, AutostartManager.cs,
-  AppPaths.cs, AppSettingsStore.cs, Localization/, Assets/
+  StreamerEditor.xaml(.cs), AppPaths.cs, AppSettingsStore.cs, Localization/, Assets/
 docs/
   TECHNICAL.md        how the code actually works
   FORMAT.md           project.json and deployment format

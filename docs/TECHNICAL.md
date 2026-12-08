@@ -132,6 +132,85 @@ guide canvas then draws the result over the whole artboard, which is why a line
 visibly crosses the main canvas and the other pages. Hidden layers are excluded
 from the candidate list and never snap.
 
+## Streamers
+
+`presence.rs` owns a single poller thread behind `OnceLock<Inner>`. The thread
+sleeps on a `Condvar` until a platform has credentials and at least one target,
+so a project without the STREAMERS widgets performs no network work at all. All
+network I/O happens on that thread: the tick loop and the COM writer never wait
+for Twitch or Kick.
+
+- Two `PlatformConfig` records (Twitch and Kick) hold the per-user app
+  credentials, a cached app token and the lowercase target list.
+  `configure(platform, id, secret)` stores or clears one platform without
+  touching the other; `set_targets` replaces the watched pairs and the avatar
+  cache directory; `set_interval_ms` clamps the shared interval to 15-300
+  seconds (`30_000` ms by default) and wakes the thread. The HTTP agent installs
+  a `native-tls` connector explicitly, because ureq does not fall back to it
+  automatically and every HTTPS request would otherwise fail with "no TLS
+  backend is configured".
+- Both providers implement the same `Provider` trait. The poller exchanges a
+  Client Credentials grant for an app token, caches it until shortly before
+  expiry, then fetches presence. Twitch calls `/helix/users` for the display
+  name and avatar and `/helix/streams` for the live flag. Kick calls
+  `/public/v1/channels?slug=...` for `stream.is_live` and
+  `broadcaster_user_id`, then `/public/v1/users?id=...` for `name` and
+  `profile_picture`; the second call is what keeps offline Kick avatars visible.
+  Missing channels and failed requests are reported as offline, never as an
+  error on the panel.
+- A 401 clears the cached token and retries once with a fresh one. Any other
+  poll or credential error forces that platform's cached statuses offline
+  (`mark_offline`), so a network outage can only dim the widgets, not leave a
+  stale green ring, and one platform's failure never affects the other.
+- Avatars are decoded once and shared as `Arc<RgbaImage>` through
+  `PresenceSnapshot`; the renderer never blocks on a download. Files live in
+  `%APPDATA%\RustyTuring\Streamers` as `twitch_<login>.png` and
+  `kick_<login>.png`, with a bounded download size and a generated placeholder
+  when a file is missing. The workspace `image` features enable `png`, `jpeg`,
+  `webp` and `gif`, because Twitch serves PNG/JPEG while Kick serves WebP.
+  A failed download or decode never changes the live flag: it is reported as
+  `avatar_error` on that platform's status object and the widget keeps the
+  silhouette.
+- `refresh_now` wakes the poller immediately; `check_now(platform)` performs one
+  synchronous check for the App Settings test button; `status_json` reports
+  `interval_ms` plus a `twitch` and a `kick` object with `configured`, the
+  target count, the last error and a non-fatal `avatar_error`.
+
+The renderer has two streamer branches in `draw_element`:
+`draw_notifications` (one circular avatar plus the templated message, laid out
+beside or below) and `draw_is_live` (up to four avatars in a row, column or
+2 x 2 grid, chosen from the frame ratio). Both look streamers up by
+`(platform, login)` through `PresenceSnapshot`, so the same nickname on Twitch
+and Kick is two different streamers. `disc_coverage` and `ring_coverage`
+antialias the circles; offline uses a dimmed placeholder with a red ring, live
+uses the cached avatar with a green ring. Both widgets draw through the same
+`draw_element` used by the main canvas and the DYNAMIC pages, so the editor and
+the panel share one implementation. The editor preview calls the renderer with
+no snapshot, which is why it always shows the static offline state.
+
+`runtime.rs` collects the watched pairs from the main canvas and `dynamic.json`
+(`sync_streamer_targets`), maps an OFFLINE -> ONLINE event to the first
+notification page that watches that platform and login, and pushes it onto a
+bounded FIFO queue with duplicate pairs coalesced. A page that contains
+`NOTIFICATIONS` is excluded from the 30-second rotation (`is_rotation_page`);
+while an alert is active the runtime shows that page until the widget duration
+expires, then returns to the previous page. A manual page change or entering the
+DYNAMIC tab cancels the alert and clears the queue. The state is exposed through
+`dynamic_state` as `alert`, `notificationActive` and `notificationQueue`, with
+each entry carrying its platform.
+
+The two Client Secrets enter Rust as plain strings from `AppSettingsStore`,
+which keeps only the DPAPI-protected copies on disk and decrypts them in memory
+when the app starts. Twitch uses the `RustyTuring.Twitch.v1` entropy, Kick uses
+`RustyTuring.Kick.v1`, so neither secret can be swapped for the other. No Client
+ID or Secret is compiled into the binary, bundled with the installer or written
+to a project: each user registers their own free applications and the app talks
+to each platform only with those per-user credentials. The editor's
+`StreamerEditor` UserControl is shared by the main and DYNAMIC inspectors; it
+edits a row list (`+` to add, a Kick checkbox per row, `x` to remove) and
+patches `props.streamers` as `{ "login", "platform" }` objects, so the settings
+travel with the project and the tray can render them without the window.
+
 ## Sensors
 
 `sensor_hub()` starts one background poller. Numeric values feed a per-sensor

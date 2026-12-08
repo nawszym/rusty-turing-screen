@@ -9,7 +9,7 @@ use serde_json::Value;
 use std::fs;
 use std::path::Path;
 
-use crate::project::SupportedWidget;
+use crate::project::{Platform, StreamerRef, SupportedWidget};
 
 pub const SCHEMA_VERSION: u32 = 1;
 pub const PAGE_COUNT: usize = 3;
@@ -101,7 +101,8 @@ pub fn inner_sensor_id(kind: &str) -> Option<&'static str> {
 
 /// True for every kind that can live inside a DYNAMIC page.
 pub fn is_inner_kind(kind: &str) -> bool {
-    matches!(kind, "text" | "image" | "linegraph") || inner_sensor_id(kind).is_some()
+    matches!(kind, "text" | "image" | "linegraph" | "notifications" | "is-live")
+        || inner_sensor_id(kind).is_some()
 }
 
 /// Text drawn for a sensor kind. `text` keeps its own literal content.
@@ -141,6 +142,8 @@ pub fn inner_default_props(kind: &str) -> Value {
 pub fn inner_default_box(kind: &str) -> (u32, u32) {
     match kind {
         "image" | "linegraph" => (120, 120),
+        "notifications" => (240, 96),
+        "is-live" => (160, 48),
         _ => (96, 20),
     }
 }
@@ -212,14 +215,27 @@ impl DynamicConfig {
         self.pages.get(index).map(|page| page.elements.is_empty()).unwrap_or(true)
     }
 
-    /// Next non-empty page after `from`, wrapping. `None` when all are empty.
+    /// A page that carries a NOTIFICATIONS widget is an alert page. It never
+    /// takes part in the normal 30 s rotation; the runtime shows it only when
+    /// one of its streamers goes live.
+    pub fn is_notification_page(&self, index: usize) -> bool {
+        self.pages.get(index).is_some_and(|page| {
+            page.elements.iter().any(|element| element.kind == "notifications")
+        })
+    }
+
+    /// Pages eligible for the ordinary rotation: non-empty and not an alert
+    /// page.
+    pub fn is_rotation_page(&self, index: usize) -> bool {
+        !self.is_page_empty(index) && !self.is_notification_page(index)
+    }
+
+    /// Next rotatable page after `from`, wrapping. `None` when every page is
+    /// empty or reserved for notifications.
     pub fn next_non_empty(&self, from: usize) -> Option<usize> {
-        if self.pages.iter().all(|page| page.elements.is_empty()) {
-            return None;
-        }
         for step in 1..=PAGE_COUNT {
             let index = (from + step) % PAGE_COUNT;
-            if !self.is_page_empty(index) {
+            if self.is_rotation_page(index) {
                 return Some(index);
             }
         }
@@ -227,7 +243,69 @@ impl DynamicConfig {
     }
 
     pub fn first_non_empty(&self) -> usize {
-        (0..PAGE_COUNT).find(|index| !self.is_page_empty(*index)).unwrap_or(0)
+        (0..PAGE_COUNT).find(|index| self.is_rotation_page(*index)).unwrap_or(0)
+    }
+
+    /// Alert page that watches (`platform`, `login`), if any. Matching is
+    /// case-insensitive because both platforms treat names that way, and the
+    /// platform must match so the same nickname on Twitch and Kick can own
+    /// different pages.
+    pub fn notification_page_for(&self, platform: Platform, login: &str) -> Option<usize> {
+        let login = login.trim().to_lowercase();
+        if login.is_empty() {
+            return None;
+        }
+        (0..self.pages.len()).find(|index| {
+            self.pages[*index].elements.iter().any(|element| {
+                element.kind == "notifications"
+                    && crate::project::streamer_entries(&element.props)
+                        .iter()
+                        .any(|candidate| {
+                            candidate.platform == platform
+                                && candidate.login.to_lowercase() == login
+                        })
+            })
+        })
+    }
+
+    /// Duration of the first NOTIFICATIONS widget on `page`, clamped to the
+    /// documented range.
+    pub fn notification_seconds(&self, page: usize) -> u32 {
+        let seconds = self
+            .pages
+            .get(page)
+            .and_then(|page| {
+                page.elements
+                    .iter()
+                    .find(|element| element.kind == "notifications")
+            })
+            .and_then(|element| element.props.get("duration_s"))
+            .and_then(Value::as_u64)
+            .unwrap_or(crate::project::DEFAULT_NOTIFICATION_SECONDS as u64);
+        seconds.clamp(
+            crate::project::MIN_NOTIFICATION_SECONDS as u64,
+            crate::project::MAX_NOTIFICATION_SECONDS as u64,
+        ) as u32
+    }
+
+    /// Every streamer watched by a NOTIFICATIONS widget, deduplicated by
+    /// platform and login. The runtime passes this list to the poller.
+    pub fn notification_logins(&self) -> Vec<StreamerRef> {
+        let mut entries: Vec<StreamerRef> = Vec::new();
+        for page in &self.pages {
+            for element in &page.elements {
+                if element.kind != "notifications" {
+                    continue;
+                }
+                for streamer in crate::project::streamer_entries(&element.props) {
+                    let key = streamer.key();
+                    if !entries.iter().any(|known| known.key() == key) {
+                        entries.push(streamer);
+                    }
+                }
+            }
+        }
+        entries
     }
 
     pub fn load_or_default(path: &Path) -> Self {
@@ -318,6 +396,99 @@ mod tests {
         assert!(!kinds.contains(&"dynamic".to_owned()));
         assert!(!kinds.contains(&"placeholder".to_owned()));
         assert_eq!(kinds.len(), crate::project::supported_widgets().len() - 1);
+    }
+
+    fn page_with(kind: &str, props: Value) -> DynamicPage {
+        DynamicPage {
+            name: String::new(),
+            elements: vec![DynamicElement {
+                id: format!("dyn:{kind}"),
+                kind: kind.to_owned(),
+                x: 0,
+                y: 0,
+                w: 96,
+                h: 20,
+                props,
+            }],
+        }
+    }
+
+    #[test]
+    fn notification_pages_are_skipped_by_rotation() {
+        let mut config = DynamicConfig::default();
+        config.pages[0] = page_with("text", serde_json::json!({ "text": "A" }));
+        config.pages[1] = page_with(
+            "notifications",
+            serde_json::json!({
+                "streamers": [
+                    { "login": "alice", "platform": "twitch" },
+                    { "login": "alice", "platform": "kick" }
+                ],
+                "duration_s": 45
+            }),
+        );
+        config.pages[2] = page_with("text", serde_json::json!({ "text": "C" }));
+
+        assert!(config.is_notification_page(1));
+        assert_eq!(config.next_non_empty(0), Some(2));
+        assert_eq!(config.next_non_empty(2), Some(0));
+        assert_eq!(config.first_non_empty(), 0);
+        assert_eq!(config.notification_page_for(Platform::Twitch, "ALICE"), Some(1));
+        assert_eq!(config.notification_page_for(Platform::Kick, "alice"), Some(1));
+        assert_eq!(config.notification_page_for(Platform::Twitch, "bob"), None);
+        assert_eq!(config.notification_seconds(1), 45);
+    }
+
+    #[test]
+    fn notification_seconds_are_clamped_and_logins_deduplicated() {
+        let mut config = DynamicConfig::default();
+        config.pages[0] = page_with(
+            "notifications",
+            serde_json::json!({
+                "streamers": [
+                    { "login": "alice", "platform": "twitch" },
+                    { "login": "Alice", "platform": "twitch" },
+                    { "login": "bob", "platform": "kick" }
+                ],
+                "duration_s": 1000
+            }),
+        );
+        assert_eq!(
+            config.notification_seconds(0),
+            crate::project::MAX_NOTIFICATION_SECONDS
+        );
+        assert_eq!(
+            config.notification_logins(),
+            vec![
+                StreamerRef::new(Platform::Twitch, "alice"),
+                StreamerRef::new(Platform::Kick, "bob")
+            ]
+        );
+
+        config.pages[0] = page_with(
+            "notifications",
+            serde_json::json!({
+                "streamers": [{ "login": "carol", "platform": "twitch" }],
+                "duration_s": 1
+            }),
+        );
+        assert_eq!(
+            config.notification_seconds(0),
+            crate::project::MIN_NOTIFICATION_SECONDS
+        );
+    }
+
+    #[test]
+    fn a_project_with_only_alert_pages_does_not_rotate() {
+        let mut config = DynamicConfig::default();
+        config.pages[0] = page_with(
+            "notifications",
+            serde_json::json!({
+                "streamers": [{ "login": "a", "platform": "twitch" }]
+            }),
+        );
+        assert_eq!(config.next_non_empty(0), None);
+        assert_eq!(config.first_non_empty(), 0);
     }
 
     #[test]

@@ -334,6 +334,8 @@ public sealed partial class MainWindow : Window
     {
         AppPaths.Initialize();
         InitializeComponent();
+        StreamerSettings.ApplyRequested += props => SetStreamerProps(props, false);
+        DynamicStreamerSettings.ApplyRequested += props => SetStreamerProps(props, true);
         _dispatcher = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread()
             ?? throw new InvalidOperationException("No UI DispatcherQueue on this thread.");
         _renderTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
@@ -375,6 +377,13 @@ public sealed partial class MainWindow : Window
         var interval = AppSettingsStore.LiveIntervalMs.ToString(CultureInfo.InvariantCulture);
         LiveIntervalCombo.SelectedItem = LiveIntervalCombo.Items
             .OfType<ComboBoxItem>().FirstOrDefault(item => item.Tag?.ToString() == interval);
+        TwitchClientIdBox.Text = AppSettingsStore.TwitchClientId;
+        TwitchClientSecretBox.Password = AppSettingsStore.TwitchClientSecret;
+        KickClientIdBox.Text = AppSettingsStore.KickClientId;
+        KickClientSecretBox.Password = AppSettingsStore.KickClientSecret;
+        var streamerSeconds = AppSettingsStore.StreamersPollSeconds.ToString(CultureInfo.InvariantCulture);
+        StreamersPollCombo.SelectedItem = StreamersPollCombo.Items
+            .OfType<ComboBoxItem>().FirstOrDefault(item => item.Tag?.ToString() == streamerSeconds);
         LoadFonts();
         LoadImages();
         StartFontWatcher();
@@ -415,6 +424,7 @@ public sealed partial class MainWindow : Window
             : $"Rusty Turing Screen {JsonDocument.Parse(version).RootElement.GetProperty("version").GetString()}";
 
         _initialized = true;
+        ApplyStreamerSettings();
         RefreshRecent();
         RefreshProjectGallery();
         ShowView("home");
@@ -1281,6 +1291,8 @@ public sealed partial class MainWindow : Window
         "progress" => LocalizationService.Get("WidgetProgressTitle"),
         "radial" => LocalizationService.Get("WidgetRadialTitle"),
         "linegraph" => LocalizationService.Get("WidgetGraphTitle"),
+        "notifications" => LocalizationService.Get("WidgetNotificationsTitle"),
+        "is-live" => LocalizationService.Get("WidgetIsLiveTitle"),
         "placeholder" => LocalizationService.Get("WidgetPlaceholderTitle"),
         _ => kind,
     };
@@ -1949,7 +1961,10 @@ public sealed partial class MainWindow : Window
                 ? kindValue.GetString() ?? "" : "";
         var isImage = kind == "image";
         var isChart = kind == "linegraph";
-        var isText = hasSelection && !isImage && !isChart;
+        var isNotifications = kind == "notifications";
+        var isLive = kind == "is-live";
+        var isStreamer = isNotifications || isLive;
+        var isText = hasSelection && !isImage && !isChart && !isStreamer;
         DynamicInspectorTitle.Text = hasSelection
             ? DynamicKindTitle(kind)
             : LocalizationService.Get("NoSelection");
@@ -1957,6 +1972,7 @@ public sealed partial class MainWindow : Window
         DynamicTextSettingsPanel.Visibility = isText ? Visibility.Visible : Visibility.Collapsed;
         DynamicImageSettingsPanel.Visibility = isImage ? Visibility.Visible : Visibility.Collapsed;
         DynamicChartSettingsPanel.Visibility = isChart ? Visibility.Visible : Visibility.Collapsed;
+        DynamicStreamerSettings.Visibility = isStreamer ? Visibility.Visible : Visibility.Collapsed;
         DynamicCommonPanel.Visibility = hasSelection ? Visibility.Visible : Visibility.Collapsed;
         DynamicCenterPanel.Visibility = hasSelection ? Visibility.Visible : Visibility.Collapsed;
         RefreshDynamicFrames();
@@ -1974,6 +1990,7 @@ public sealed partial class MainWindow : Window
         _loadingDynamic = true;
         try
         {
+            if (isStreamer) DynamicStreamerSettings.Load(data, isNotifications);
             var props = data.TryGetProperty("props", out var p) ? p : default;
             if (isText)
             {
@@ -3118,16 +3135,22 @@ public sealed partial class MainWindow : Window
         var isText = type == "text";
         var isImage = type == "image";
         var isChart = type == "linegraph";
-        var supported = isText || isImage || isChart;
+        var isNotifications = type == "notifications";
+        var isLive = type == "is-live";
+        var isStreamer = isNotifications || isLive;
+        var supported = isText || isImage || isChart || isStreamer;
         InspectorTitle.Text = isText
             ? LocalizationService.Get("TextWidget")
             : isImage ? LocalizationService.Get("ImageWidget")
                 : isChart ? LocalizationService.Get("ChartWidget")
-                    : LocalizationService.Get("NoSelection");
+                    : isNotifications ? LocalizationService.Get("WidgetNotificationsTitle")
+                        : isLive ? LocalizationService.Get("WidgetIsLiveTitle")
+                            : LocalizationService.Get("NoSelection");
         NoSelectionText.Visibility = supported ? Visibility.Collapsed : Visibility.Visible;
         TextSettingsPanel.Visibility = isText ? Visibility.Visible : Visibility.Collapsed;
         ImageSettingsPanel.Visibility = isImage ? Visibility.Visible : Visibility.Collapsed;
         ChartSettingsPanel.Visibility = isChart ? Visibility.Visible : Visibility.Collapsed;
+        StreamerSettings.Visibility = isStreamer ? Visibility.Visible : Visibility.Collapsed;
         ScaleModePanel.Visibility = supported ? Visibility.Visible : Visibility.Collapsed;
         CenterPanel.Visibility = supported ? Visibility.Visible : Visibility.Collapsed;
         if (!supported || element is null) return;
@@ -3135,6 +3158,7 @@ public sealed partial class MainWindow : Window
         _loadingInspector = true;
         try
         {
+            if (isStreamer) StreamerSettings.Load(element.Value, isNotifications);
             var width = element.Value.TryGetProperty("w", out var w) ? w.GetUInt32() : 1;
             var height = element.Value.TryGetProperty("h", out var h) ? h.GetUInt32() : 1;
             var x = element.Value.TryGetProperty("x", out var xv) ? xv.GetInt32() : 0;
@@ -3918,6 +3942,31 @@ public sealed partial class MainWindow : Window
         ApplyProject(project);
     }
 
+    /// <summary>
+    /// Applies a multi-property patch from the shared STREAMERS inspector. The
+    /// same control serves the main canvas and the DYNAMIC inner element.
+    /// </summary>
+    private void SetStreamerProps(Dictionary<string, object> props, bool dynamic)
+    {
+        if (!_initialized) return;
+        var patch = JsonSerializer.Serialize(new { props });
+        if (dynamic)
+        {
+            if (_loadingDynamic || _selectedDynamicId is null) return;
+            ApplyDynamicPatch(patch);
+            return;
+        }
+        if (_loadingInspector || _selectedLayerId is null) return;
+        var project = RustNative.SetElement(_projectJson, _selectedLayerId, patch, out var error);
+        if (project is null)
+        {
+            ShowStatus(LocalizationService.Format("CannotChangeStreamers", error ?? ""),
+                InfoBarSeverity.Error);
+            return;
+        }
+        ApplyProject(project);
+    }
+
     private void ImageFileCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (!_initialized || _loadingInspector || _selectedLayerId is null
@@ -4661,6 +4710,127 @@ public sealed partial class MainWindow : Window
     {
         if (!_initialized) return;
         AppSettingsStore.SetDefaultAuthor(DefaultAuthorBox.Text);
+    }
+
+    // --- Streamers -----------------------------------------------------------
+
+    /// <summary>
+    /// Pushes the stored credentials for both platforms into Rust at startup
+    /// (window and tray modes alike) and refreshes the settings cards.
+    /// </summary>
+    private void ApplyStreamerSettings()
+    {
+        RustNative.StreamersConfigure(
+            "twitch", AppSettingsStore.TwitchClientId, AppSettingsStore.TwitchClientSecret, out _);
+        RustNative.StreamersConfigure(
+            "kick", AppSettingsStore.KickClientId, AppSettingsStore.KickClientSecret, out _);
+        RustNative.StreamersSetInterval(AppSettingsStore.StreamersPollSeconds * 1000, out _);
+        RustNative.StreamersRefresh(out _);
+        RefreshStreamerStatusText();
+    }
+
+    private void RefreshStreamerStatusText()
+    {
+        var raw = RustNative.StreamersStatus(out var error);
+        if (raw is null)
+        {
+            TwitchStatusText.Text = error ?? "";
+            KickStatusText.Text = error ?? "";
+            return;
+        }
+        try
+        {
+            using var document = JsonDocument.Parse(raw);
+            var root = document.RootElement;
+            ApplyPlatformStatus(root, "twitch", TwitchStatusText,
+                "TwitchStatusNotConfigured", "TwitchStatusOk", "TwitchStatusError");
+            ApplyPlatformStatus(root, "kick", KickStatusText,
+                "KickStatusNotConfigured", "KickStatusOk", "KickStatusError");
+        }
+        catch (Exception exception)
+        {
+            TwitchStatusText.Text = exception.Message;
+            KickStatusText.Text = exception.Message;
+        }
+    }
+
+    private static void ApplyPlatformStatus(JsonElement root, string platform, TextBlock statusText,
+        string notConfiguredKey, string okKey, string errorKey)
+    {
+        if (!root.TryGetProperty(platform, out var section)
+            || section.ValueKind != JsonValueKind.Object)
+        {
+            statusText.Text = "";
+            return;
+        }
+        var configured = section.TryGetProperty("configured", out var value)
+            && value.ValueKind == JsonValueKind.True;
+        var targets = section.TryGetProperty("targets", out var list)
+            && list.ValueKind == JsonValueKind.Array ? list.GetArrayLength() : 0;
+        var lastError = section.TryGetProperty("last_error", out var failure)
+            && failure.ValueKind == JsonValueKind.String ? failure.GetString() : null;
+        statusText.Text = !configured
+            ? LocalizationService.Get(notConfiguredKey)
+            : lastError is { Length: > 0 }
+                ? LocalizationService.Format(errorKey, lastError)
+                : LocalizationService.Format(okKey, targets);
+    }
+
+    private void TwitchCredentials_LostFocus(object sender, RoutedEventArgs e)
+    {
+        if (!_initialized) return;
+        SaveTwitchCredentials();
+    }
+
+    private void SaveTwitchCredentials()
+    {
+        AppSettingsStore.SetTwitchCredentials(
+            TwitchClientIdBox.Text, TwitchClientSecretBox.Password);
+        RustNative.StreamersConfigure(
+            "twitch", AppSettingsStore.TwitchClientId, AppSettingsStore.TwitchClientSecret, out _);
+        RefreshStreamerStatusText();
+    }
+
+    private void KickCredentials_LostFocus(object sender, RoutedEventArgs e)
+    {
+        if (!_initialized) return;
+        SaveKickCredentials();
+    }
+
+    private void SaveKickCredentials()
+    {
+        AppSettingsStore.SetKickCredentials(
+            KickClientIdBox.Text, KickClientSecretBox.Password);
+        RustNative.StreamersConfigure(
+            "kick", AppSettingsStore.KickClientId, AppSettingsStore.KickClientSecret, out _);
+        RefreshStreamerStatusText();
+    }
+
+    private void StreamersPollCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_initialized || StreamersPollCombo.SelectedItem is not ComboBoxItem item
+            || !uint.TryParse(item.Tag?.ToString(), out var seconds)) return;
+        AppSettingsStore.SetStreamersPollSeconds(seconds);
+        RustNative.StreamersSetInterval(seconds * 1000, out _);
+        RefreshStreamerStatusText();
+    }
+
+    private async void TwitchSaveCheck_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_initialized) return;
+        SaveTwitchCredentials();
+        TwitchStatusText.Text = LocalizationService.Get("TwitchChecking");
+        await Task.Run(() => RustNative.StreamersCheck("twitch", out _));
+        RefreshStreamerStatusText();
+    }
+
+    private async void KickSaveCheck_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_initialized) return;
+        SaveKickCredentials();
+        KickStatusText.Text = LocalizationService.Get("KickChecking");
+        await Task.Run(() => RustNative.StreamersCheck("kick", out _));
+        RefreshStreamerStatusText();
     }
 
     private void ProjectsFolderBox_TextChanged(object sender, TextChangedEventArgs e)

@@ -32,12 +32,54 @@ Every element has `id`, `type`, `x`, `y`, `w`, `h`, `z`, `visible`, `locked` and
 | `image` | `path`, `fit` (`stretch` or `contain`), `alpha` |
 | `linegraph` | `bind`, `values`, `min`, `max`, `showXAxis`, `showYAxis`, `axisWidth`, `lineWidth`, `axisColor`, `axisAlpha`, `lineColor`, `lineAlpha` |
 | `rect`, `line`, `progress`, `radial` | geometry, colours, value bindings |
+| `notifications` | `streamers`, `layout` (`side` or `below`), `text`, `font`, `size`, `color`, `alpha`, `duration_s` |
+| `is-live` | `streamers`, `layout` (`auto`, `row`, `column` or `grid`) |
 
 Text placeholders are resolved from the live snapshot:
 
 - `{sensor.id}` - formatted sensor value.
 - `{time:hh:mm:ss}`, `{date:yyyy-MM-dd}` - chrono format; `hh`/`mm`/`ss`/`yyyy`/`MM`/`dd` map to chrono directives, and explicit `%H:%M` also works.
 - Numeric bindings use `props.bind` on progress/radial/chart elements.
+
+## STREAMERS widgets
+
+`notifications` and `is-live` store their streamer list in `props.streamers`, an
+array of objects:
+
+```json
+"streamers": [
+  { "login": "ArQuel", "platform": "twitch" },
+  { "login": "miau-chan", "platform": "kick" }
+]
+```
+
+`platform` is `twitch` or `kick`; anything else is ignored. A Twitch login is
+1-25 characters of ASCII letters, digits and underscores; a Kick slug may also
+contain a hyphen. Both are compared case-insensitively. Duplicates are rejected
+per `(platform, login)` pair, so the same nickname may appear once for each
+platform. The list is capped at 8 for `notifications` and 4 for `is-live`.
+Bare strings are no longer read: a project that still has them behaves like an
+empty list until its streamers are re-added in the inspector.
+
+`notifications` is a full-page alert. The page that contains it is excluded from
+the DYNAMIC rotation and is shown only when one of the listed streamers starts a
+stream. `props.duration_s` is 5-600 seconds (default 30); `props.text` uses
+`{nickname}` for the platform display name, and `font`, `size`, `color` and
+`alpha` match the text widget. `layout` is `side` or `below`.
+
+`is-live` is a passive avatar strip with no notification behaviour. `layout` is
+`auto`, `row`, `column` or `grid`; `auto` chooses a row, a column or a 2 x 2
+grid from the frame ratio.
+
+The widgets use the network only at runtime. The editor always previews the
+offline placeholder. Twitch and Kick app credentials live in
+`%APPDATA%\RustyTuring\settings.json` as `twitchClientId`,
+`twitchClientSecretProtected`, `kickClientId`, `kickClientSecretProtected`
+(DPAPI, current user) and one shared `streamersPollSeconds` (15-300). They are
+app-wide, not per project. Avatars are cached in
+`%APPDATA%\RustyTuring\Streamers` as `twitch_<login>.png` and
+`kick_<login>.png`, and `schema_version` stays 1 because the new widgets only
+add `props` keys.
 
 ## DYNAMIC widget
 
@@ -58,10 +100,10 @@ The geometry is only the window on the main canvas. `dynamic.json` is owned by
 the project folder, so every project has its own pages, and it holds
 `base_width`, `base_height`, `mode` (`stretch` or `scale`) and exactly three
 `pages`. Each page has a name and a list of inner elements. `kind` is `text`,
-`image`, `linegraph` or any `sensor-*` entry from the widget catalogue; the
-nested `dynamic` widget is not allowed. An inner element uses the same `x`, `y`,
-`w`, `h` and `props` as the editor, and the defaults come from the same
-catalogue. Sensor elements also store `props.sensor` and a `{sensor}` placeholder
+`image`, `linegraph`, `notifications`, `is-live` or any `sensor-*` entry from the
+widget catalogue; the nested `dynamic` widget is not allowed. An inner element
+uses the same `x`, `y`, `w`, `h` and `props` as the editor, and the defaults come
+from the same catalogue. Sensor elements also store `props.sensor` and a `{sensor}` placeholder
 in `props.text`.
 
 Old files that stored the sensor id as the kind (`gpu.usage`, `gpu.temp`,
@@ -91,12 +133,13 @@ stored in that space, independent of the widget size on the main canvas.
 
 An empty page (`"elements": []`) is skipped in playback and draws nothing on
 the panel. The runtime rotates only through non-empty pages every 30 seconds;
-a manual page change resets that countdown. Opening the DYNAMIC tab pauses the
-rotation and leaving it resets the countdown, so editing never changes the
-page underneath the pointer. A project whose pages are all empty renders
-nothing and does not rotate. Missing or unreadable `dynamic.json` is treated as
-three empty pages with a warning; the file is created once the first inner
-element exists.
+a manual page change resets that countdown. A page with a `notifications`
+element is an alert page: it is never part of the rotation and appears only when
+one of its streamers goes live. Opening the DYNAMIC tab pauses the rotation and
+leaving it resets the countdown, so editing never changes the page underneath
+the pointer. A project whose pages are all empty renders nothing and does not
+rotate. Missing or unreadable `dynamic.json` is treated as three empty pages with
+a warning; the file is created once the first inner element exists.
 
 ## Assets
 

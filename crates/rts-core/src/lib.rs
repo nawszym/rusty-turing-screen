@@ -27,6 +27,7 @@ pub mod recent;
 pub mod render;
 pub mod runtime;
 pub mod sensors;
+pub mod presence;
 
 pub use device::{detect, matches_device, DetectedDevice};
 

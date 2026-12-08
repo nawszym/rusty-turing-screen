@@ -4,6 +4,7 @@
 
 use serde::Serialize;
 use serde_json::Value;
+use std::collections::VecDeque;
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -15,6 +16,7 @@ use crate::detect;
 use crate::dynamic::{DynamicConfig, ROTATION_MS};
 use crate::protocol::{Command, Screen};
 use crate::sensors::SensorHub;
+use crate::presence;
 use crate::{render, DISPLAY_HEIGHT, DISPLAY_WIDTH};
 
 pub fn sensor_hub() -> &'static SensorHub {
@@ -83,6 +85,18 @@ impl Default for RuntimeStatus {
     }
 }
 
+/// A notification page that currently owns the panel. `until_ms` is the wall
+/// clock deadline taken from the page's own `duration_s`.
+#[derive(Debug, Clone)]
+struct Notification {
+    page: usize,
+    streamer: crate::project::StreamerRef,
+    until_ms: u64,
+}
+
+/// Upper bound for the FIFO so a burst of events cannot grow without limit.
+const MAX_NOTIFICATION_QUEUE: usize = 16;
+
 struct State {
     project: Option<(String, String)>,
     /// Deployed project files are the source of truth for the panel.
@@ -101,6 +115,9 @@ struct State {
     dynamic_page: usize,
     dynamic_next_change_ms: u64,
     dynamic_editing: bool,
+    /// Alert page currently shown, plus streamers waiting for their turn.
+    notification_active: Option<Notification>,
+    notification_queue: VecDeque<crate::project::StreamerRef>,
     status: RuntimeStatus,
 }
 
@@ -145,6 +162,8 @@ impl RtsRuntime {
                 dynamic_page: 0,
                 dynamic_next_change_ms: 0,
                 dynamic_editing: false,
+                notification_active: None,
+                notification_queue: VecDeque::new(),
                 status: RuntimeStatus::default(),
             }),
             wake: Condvar::new(),
@@ -171,19 +190,21 @@ impl RtsRuntime {
         state.force = true;
         drop(state);
         *self.inner.last_frame.lock().expect("runtime frame poisoned") = None;
+        self.sync_streamer_targets();
         self.inner.wake.notify_all();
     }
 
     /// Renders from a saved file on every tick. Editing the app in memory does
     /// not change what the panel shows until those files are deployed again.
     pub fn set_project_file(&self, path: String, assets_dir: String) {
+        let project_text = fs::read_to_string(&path).unwrap_or_default();
         let dynamic_json = Path::new(&path)
             .parent()
             .map(|parent| parent.join("dynamic.json"))
             .and_then(|file| fs::read_to_string(file).ok())
             .unwrap_or_default();
-        let landscape = fs::read_to_string(&path).ok()
-            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        let landscape = serde_json::from_str::<Value>(&project_text)
+            .ok()
             .and_then(|value| value.get("orientation").and_then(Value::as_str)
                 .map(|orientation| orientation == "landscape"))
             .unwrap_or(true);
@@ -192,6 +213,10 @@ impl RtsRuntime {
         state.project_file = Some((path, assets_dir));
         state.status.project_loaded = true;
         state.force = true;
+        // A deploy starts from a clean alert state: the new files define a new
+        // set of notification pages.
+        state.notification_active = None;
+        state.notification_queue.clear();
         if dynamic_json.trim().is_empty() {
             state.dynamic = None;
             state.dynamic_page = 0;
@@ -204,6 +229,7 @@ impl RtsRuntime {
         }
         drop(state);
         *self.inner.last_frame.lock().expect("runtime frame poisoned") = None;
+        self.sync_streamer_targets();
         self.inner.wake.notify_all();
     }
 
@@ -212,8 +238,11 @@ impl RtsRuntime {
         state.project = None;
         state.project_file = None;
         state.status.project_loaded = false;
+        state.notification_active = None;
+        state.notification_queue.clear();
         drop(state);
         *self.inner.last_frame.lock().expect("runtime frame poisoned") = None;
+        self.sync_streamer_targets();
         self.inner.wake.notify_all();
     }
 
@@ -294,21 +323,58 @@ impl RtsRuntime {
             }
             state.dynamic_next_change_ms = now_ms() + ROTATION_MS;
             state.dynamic_editing = false;
+            state.notification_active = None;
+            state.notification_queue.clear();
             state.force = true;
         }
+        self.sync_streamer_targets();
         self.inner.wake.notify_all();
     }
 
-    /// Forces a specific page and restarts the full 30 s countdown.
+    /// Forces a specific page and restarts the full 30 s countdown. A manual
+    /// page change also ends an active notification, as the page the user asked
+    /// for must win over the alert.
     pub fn set_dynamic_page(&self, page: usize) {
         {
             let mut state = self.inner.state.lock().expect("runtime state poisoned");
             if state.dynamic.is_none() { return; }
             state.dynamic_page = page.min(crate::dynamic::PAGE_COUNT - 1);
             state.dynamic_next_change_ms = now_ms() + ROTATION_MS;
+            state.notification_active = None;
+            state.notification_queue.clear();
             state.force = true;
         }
         self.inner.wake.notify_all();
+    }
+
+    /// Feeds the presence poller the streamers the loaded widgets watch. Called
+    /// whenever the project or the DYNAMIC configuration changes, never from
+    /// the render tick.
+    fn sync_streamer_targets(&self) {
+        let (streamers, assets) = {
+            let state = self.inner.state.lock().expect("runtime state poisoned");
+            let assets = state
+                .project
+                .as_ref()
+                .map(|(_, assets)| assets.clone())
+                .or_else(|| {
+                    state
+                        .project_file
+                        .as_ref()
+                        .map(|(_, assets)| assets.clone())
+                })
+                .unwrap_or_default();
+            let project_json = if let Some((json, _)) = &state.project {
+                json.clone()
+            } else if let Some((path, _)) = &state.project_file {
+                fs::read_to_string(path).unwrap_or_default()
+            } else {
+                String::new()
+            };
+            let streamers = collect_targets(&project_json, state.dynamic.as_ref());
+            (streamers, assets)
+        };
+        presence::set_targets(&streamers, &assets);
     }
 
     /// Pauses automatic page rotation while the DYNAMIC tab is edited.
@@ -317,6 +383,12 @@ impl RtsRuntime {
             let mut state = self.inner.state.lock().expect("runtime state poisoned");
             state.dynamic_editing = editing;
             state.dynamic_next_change_ms = now_ms() + ROTATION_MS;
+            if editing {
+                // A live alert must not pull the preview away while the user is
+                // working on the pages.
+                state.notification_active = None;
+                state.notification_queue.clear();
+            }
         }
         self.inner.wake.notify_all();
     }
@@ -324,11 +396,30 @@ impl RtsRuntime {
     pub fn dynamic_state(&self) -> Value {
         let state = self.inner.state.lock().expect("runtime state poisoned");
         let pages = state.dynamic.as_ref().map(|config| {
-            config.pages.iter().map(|page| serde_json::json!({
+            config.pages.iter().enumerate().map(|(index, page)| serde_json::json!({
                 "name": page.name,
                 "empty": page.elements.is_empty(),
+                "alert": config.is_notification_page(index),
             })).collect::<Vec<_>>()
         }).unwrap_or_default();
+        let active = state.notification_active.as_ref().map(|active| {
+            serde_json::json!({
+                "page": active.page,
+                "platform": active.streamer.platform.as_str(),
+                "login": active.streamer.login,
+                "untilMs": active.until_ms,
+            })
+        });
+        let queue: Vec<Value> = state
+            .notification_queue
+            .iter()
+            .map(|streamer| {
+                serde_json::json!({
+                    "platform": streamer.platform.as_str(),
+                    "login": streamer.login,
+                })
+            })
+            .collect();
         serde_json::json!({
             "activePage": state.dynamic_page,
             "nextChangeMs": state.dynamic_next_change_ms,
@@ -336,6 +427,8 @@ impl RtsRuntime {
             "editing": state.dynamic_editing,
             "loaded": state.dynamic.is_some(),
             "pages": pages,
+            "notificationActive": active,
+            "notificationQueue": queue,
         })
     }
 
@@ -469,19 +562,86 @@ fn worker_loop(inner: Arc<Inner>) {
             *inner.last_frame.lock().expect("runtime frame poisoned") = None;
         }
 
-        let mut dynamic_rotated = false;
+        // Alert pages live outside the normal rotation: a live event forces the
+        // matching page for its configured duration, and further events wait in
+        // a bounded FIFO. Everything here is plain in-memory state, the network
+        // lives in the poller thread.
+        let mut dynamic_changed = false;
         let now = now_ms();
         {
+            let events = presence::take_events();
             let mut state = inner.state.lock().expect("runtime state poisoned");
-            if let Some(config) = state.dynamic.as_ref() {
-                if !state.dynamic_editing && now >= state.dynamic_next_change_ms {
-                    if let Some(next) = config.next_non_empty(state.dynamic_page) {
-                        state.dynamic_page = next;
+            if let Some(config) = state.dynamic.clone() {
+                for event in events {
+                    if state.dynamic_editing {
+                        break;
                     }
-                    state.dynamic_next_change_ms = now + ROTATION_MS;
-                    state.force = true;
-                    dynamic_rotated = true;
+                    let streamer = crate::project::StreamerRef::new(event.platform, &event.login);
+                    if config.notification_page_for(streamer.platform, &streamer.login).is_some() {
+                        enqueue_notification(&mut state, &streamer);
+                    }
                 }
+
+                let expired = state
+                    .notification_active
+                    .as_ref()
+                    .is_some_and(|active| now >= active.until_ms);
+                if expired {
+                    state.notification_active = None;
+                    dynamic_changed = true;
+                }
+
+                if !state.dynamic_editing {
+                    // Start the next queued alert, skipping logins that no
+                    // longer have a page after a configuration change.
+                    while state.notification_active.is_none() {
+                        let Some(streamer) = state.notification_queue.pop_front() else {
+                            break;
+                        };
+                        let Some(page) =
+                            config.notification_page_for(streamer.platform, &streamer.login)
+                        else {
+                            continue;
+                        };
+                        let seconds = config.notification_seconds(page);
+                        state.notification_active = Some(Notification {
+                            page,
+                            streamer,
+                            until_ms: now + seconds as u64 * 1000,
+                        });
+                        state.dynamic_page = page;
+                        state.dynamic_next_change_ms = now + ROTATION_MS;
+                        dynamic_changed = true;
+                    }
+
+                    if expired
+                        && state.notification_active.is_none()
+                        && config.is_notification_page(state.dynamic_page)
+                    {
+                        if let Some(next) = config.next_non_empty(state.dynamic_page) {
+                            state.dynamic_page = next;
+                        }
+                        state.dynamic_next_change_ms = now + ROTATION_MS;
+                        dynamic_changed = true;
+                    }
+
+                    // Normal 30 s rotation, suspended while an alert is shown.
+                    if state.notification_active.is_none() && now >= state.dynamic_next_change_ms {
+                        if let Some(next) = config.next_non_empty(state.dynamic_page) {
+                            state.dynamic_page = next;
+                        }
+                        state.dynamic_next_change_ms = now + ROTATION_MS;
+                        dynamic_changed = true;
+                    }
+                } else if expired {
+                    state.dynamic_next_change_ms = now + ROTATION_MS;
+                }
+            } else {
+                state.notification_active = None;
+                state.notification_queue.clear();
+            }
+            if dynamic_changed {
+                state.force = true;
             }
         }
 
@@ -489,7 +649,7 @@ fn worker_loop(inner: Arc<Inner>) {
         // A forced refresh must still respect Paused: Deploy owns the only
         // explicit send while the editor is open.
         let should_push = mode == RuntimeMode::Running && !editing
-            && (force || dynamic_rotated || has_project);
+            && (force || dynamic_changed || has_project);
         if should_push {
             let pushed = if let Some((json, assets)) = project {
                 tick(&inner, &json, &assets)
@@ -551,9 +711,13 @@ fn tick(inner: &Inner, json: &str, assets: &str) -> bool {
             let state = inner.state.lock().expect("runtime state poisoned");
             (state.dynamic.clone(), state.dynamic_page)
         };
-        let frame = render::render_project_with_sensors_dynamic(
+        // Snapshot only on the runtime path; the editor preview keeps using the
+        // overload without presence, so it never depends on the network.
+        let presence_snapshot = presence::snapshot();
+        let frame = render::render_project_with_sensors_dynamic_streamers(
             json, assets, Some(&snapshot),
             dynamic.as_ref().map(|config| (config, dynamic_page)),
+            Some(&presence_snapshot),
         )?;
         let native = render::rotate_to_native(&frame)?;
         let mut previous = inner.last_frame.lock().expect("runtime frame poisoned");
@@ -750,6 +914,142 @@ mod tests {
         assert_eq!(RuntimeMode::parse("stopped"), Some(RuntimeMode::Stopped));
         assert_eq!(RuntimeMode::parse("unknown"), None);
     }
+
+    #[test]
+    fn targets_cover_main_canvas_and_dynamic_pages() {
+        use crate::project::{Platform, StreamerRef};
+        // The deployed project.json writes the widget type as "type"; the old
+        // "kind" spelling must keep working as well.
+        let project = serde_json::json!({
+            "elements": [
+                { "type": "is-live", "props": { "streamers": [
+                    { "login": "Alice", "platform": "twitch" },
+                    { "login": "bob", "platform": "kick" }
+                ] } },
+                { "type": "text", "props": { "streamers": [
+                    { "login": "ignored", "platform": "twitch" }
+                ] } },
+                { "type": "notifications", "props": { "streamers": [
+                    { "login": "carol", "platform": "twitch" }
+                ] } },
+                { "kind": "is-live", "props": { "streamers": [
+                    { "login": "erin", "platform": "kick" }
+                ] } }
+            ]
+        })
+        .to_string();
+        let mut dynamic = DynamicConfig::default();
+        dynamic.pages[0]
+            .elements
+            .push(crate::dynamic::DynamicElement {
+                id: "dyn:notifications".to_owned(),
+                kind: "notifications".to_owned(),
+                x: 0,
+                y: 0,
+                w: 240,
+                h: 96,
+                props: serde_json::json!({ "streamers": [
+                    { "login": "alice", "platform": "twitch" },
+                    { "login": "dave", "platform": "kick" }
+                ] }),
+            });
+        let targets = collect_targets(&project, Some(&dynamic));
+        assert_eq!(
+            targets,
+            vec![
+                StreamerRef::new(Platform::Twitch, "Alice"),
+                StreamerRef::new(Platform::Kick, "bob"),
+                StreamerRef::new(Platform::Twitch, "carol"),
+                StreamerRef::new(Platform::Kick, "erin"),
+                StreamerRef::new(Platform::Kick, "dave")
+            ]
+        );
+    }
+}
+
+/// Adds a streamer to the poller target list, ignoring platform-independent
+/// duplicates, case and blanks.
+fn add_target(streamers: &mut Vec<crate::project::StreamerRef>, entry: crate::project::StreamerRef) {
+    if entry.login.trim().is_empty() {
+        return;
+    }
+    let key = entry.key();
+    if streamers.iter().any(|known| known.key() == key) {
+        return;
+    }
+    streamers.push(entry);
+}
+
+/// Every streamer the loaded project and DYNAMIC configuration can draw. The
+/// poller needs the main-canvas `IS LIVE?` widgets too, not only the alert
+/// pages.
+fn collect_targets(
+    project_json: &str,
+    dynamic: Option<&DynamicConfig>,
+) -> Vec<crate::project::StreamerRef> {
+    let mut streamers = Vec::new();
+    if let Ok(value) = serde_json::from_str::<Value>(project_json) {
+        if let Some(elements) = value.get("elements").and_then(Value::as_array) {
+            for element in elements {
+                // project.json stores the widget type under "type"
+                // (`Element::kind` is renamed by serde); accept "kind" too so an
+                // older or hand-edited file still feeds the poller.
+                let kind = element
+                    .get("type")
+                    .or_else(|| element.get("kind"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if !crate::project::is_streamer_widget(kind) {
+                    continue;
+                }
+                if let Some(props) = element.get("props") {
+                    for entry in crate::project::streamer_entries(props) {
+                        add_target(&mut streamers, entry);
+                    }
+                }
+            }
+        }
+    }
+    if let Some(config) = dynamic {
+        for page in &config.pages {
+            for element in &page.elements {
+                if !crate::project::is_streamer_widget(&element.kind) {
+                    continue;
+                }
+                for entry in crate::project::streamer_entries(&element.props) {
+                    add_target(&mut streamers, entry);
+                }
+            }
+        }
+    }
+    streamers
+}
+
+/// Queues a live event, deduplicating against the active alert and the FIFO by
+/// platform and login.
+fn enqueue_notification(state: &mut State, streamer: &crate::project::StreamerRef) {
+    let key = streamer.key();
+    if key.1.is_empty() {
+        return;
+    }
+    if state
+        .notification_active
+        .as_ref()
+        .is_some_and(|active| active.streamer.key() == key)
+    {
+        return;
+    }
+    if state
+        .notification_queue
+        .iter()
+        .any(|queued| queued.key() == key)
+    {
+        return;
+    }
+    if state.notification_queue.len() >= MAX_NOTIFICATION_QUEUE {
+        state.notification_queue.pop_front();
+    }
+    state.notification_queue.push_back(streamer.clone());
 }
 
 fn push_changed(screen: &Screen, previous: Option<&Vec<u16>>, native: &[u16]) -> Result<(), String> {

@@ -1,5 +1,7 @@
 using System;
 using System.IO;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Microsoft.Win32;
 
@@ -16,6 +18,17 @@ internal static class AppSettingsStore
     private static string? _projectsDirectory;
     private static uint _liveIntervalMs = 2000;
     private static string? _activeProjectFile;
+    // Streamer credentials are app-wide (Twitch Helix and Kick app tokens).
+    // Every user registers their own app; nothing is shipped with the program.
+    // Each secret is DPAPI-encrypted at rest with its own entropy and only
+    // decrypted in memory on demand.
+    private static string? _twitchClientId;
+    private static string? _twitchClientSecretProtected;
+    private static string? _kickClientId;
+    private static string? _kickClientSecretProtected;
+    private static uint _streamersPollSeconds = 30;
+    private const string TwitchEntropy = "RustyTuring.Twitch.v1";
+    private const string KickEntropy = "RustyTuring.Kick.v1";
     // Autostart is enabled by default. The app registers itself on first launch
     // so the user does not have to toggle it on manually; an explicit opt-out
     // in App Settings is persisted and honoured.
@@ -54,6 +67,111 @@ internal static class AppSettingsStore
     public static uint LiveIntervalMs
     {
         get { Load(); return _liveIntervalMs; }
+    }
+
+    /// <summary>Helix application Client ID; empty means Twitch is off.</summary>
+    public static string TwitchClientId
+    {
+        get { Load(); return _twitchClientId ?? ""; }
+    }
+
+    /// <summary>Decrypted Twitch Client Secret. Never persisted in clear text.</summary>
+    public static string TwitchClientSecret
+    {
+        get { Load(); return Unprotect(_twitchClientSecretProtected, TwitchEntropy); }
+    }
+
+    public static bool TwitchConfigured
+        => TwitchClientId.Length > 0 && TwitchClientSecret.Length > 0;
+
+    public static void SetTwitchCredentials(string clientId, string clientSecret)
+    {
+        Load();
+        var id = (clientId ?? "").Trim();
+        var secret = (clientSecret ?? "").Trim();
+        var protectedSecret = secret.Length == 0 ? "" : Protect(secret, TwitchEntropy);
+        if (string.Equals(_twitchClientId, id, StringComparison.Ordinal)
+            && string.Equals(_twitchClientSecretProtected, protectedSecret, StringComparison.Ordinal))
+            return;
+        _twitchClientId = id;
+        _twitchClientSecretProtected = protectedSecret;
+        Save();
+    }
+
+    /// <summary>Kick application Client ID; empty means Kick is off.</summary>
+    public static string KickClientId
+    {
+        get { Load(); return _kickClientId ?? ""; }
+    }
+
+    /// <summary>Decrypted Kick Client Secret. Never persisted in clear text.</summary>
+    public static string KickClientSecret
+    {
+        get { Load(); return Unprotect(_kickClientSecretProtected, KickEntropy); }
+    }
+
+    public static bool KickConfigured
+        => KickClientId.Length > 0 && KickClientSecret.Length > 0;
+
+    public static void SetKickCredentials(string clientId, string clientSecret)
+    {
+        Load();
+        var id = (clientId ?? "").Trim();
+        var secret = (clientSecret ?? "").Trim();
+        var protectedSecret = secret.Length == 0 ? "" : Protect(secret, KickEntropy);
+        if (string.Equals(_kickClientId, id, StringComparison.Ordinal)
+            && string.Equals(_kickClientSecretProtected, protectedSecret, StringComparison.Ordinal))
+            return;
+        _kickClientId = id;
+        _kickClientSecretProtected = protectedSecret;
+        Save();
+    }
+
+    /// <summary>One shared cadence for both streamer platforms.</summary>
+    public static uint StreamersPollSeconds
+    {
+        get { Load(); return _streamersPollSeconds; }
+    }
+
+    public static void SetStreamersPollSeconds(uint seconds)
+    {
+        Load();
+        var value = Math.Clamp(seconds, 15u, 300u);
+        if (_streamersPollSeconds == value) return;
+        _streamersPollSeconds = value;
+        Save();
+    }
+
+    private static string Protect(string value, string entropyText)
+    {
+        try
+        {
+            var bytes = Encoding.UTF8.GetBytes(value);
+            var entropy = Encoding.UTF8.GetBytes(entropyText);
+            var cipher = ProtectedData.Protect(bytes, entropy, DataProtectionScope.CurrentUser);
+            return Convert.ToBase64String(cipher);
+        }
+        catch
+        {
+            // Without DPAPI the secret cannot be stored; keep the platform off.
+            return "";
+        }
+    }
+
+    private static string Unprotect(string? value, string entropyText)
+    {
+        if (string.IsNullOrEmpty(value)) return "";
+        try
+        {
+            var cipher = Convert.FromBase64String(value);
+            var entropy = Encoding.UTF8.GetBytes(entropyText);
+            var bytes = ProtectedData.Unprotect(cipher, entropy, DataProtectionScope.CurrentUser);
+            return Encoding.UTF8.GetString(bytes);
+        }
+        catch
+        {
+            return "";
+        }
     }
 
     public static string? ActiveProjectFile
@@ -234,6 +352,20 @@ internal static class AppSettingsStore
             if (root.TryGetProperty("liveIntervalMs", out var interval)
                 && interval.ValueKind == JsonValueKind.Number)
                 _liveIntervalMs = interval.GetUInt32();
+            if (root.TryGetProperty("twitchClientId", out var twitchId))
+                _twitchClientId = twitchId.GetString();
+            if (root.TryGetProperty("twitchClientSecretProtected", out var twitchSecret))
+                _twitchClientSecretProtected = twitchSecret.GetString();
+            if (root.TryGetProperty("kickClientId", out var kickId))
+                _kickClientId = kickId.GetString();
+            if (root.TryGetProperty("kickClientSecretProtected", out var kickSecret))
+                _kickClientSecretProtected = kickSecret.GetString();
+            if (root.TryGetProperty("streamersPollSeconds", out var poll)
+                && poll.ValueKind == JsonValueKind.Number)
+                _streamersPollSeconds = Math.Clamp(poll.GetUInt32(), 15u, 300u);
+            else if (root.TryGetProperty("twitchPollSeconds", out var legacyPoll)
+                && legacyPoll.ValueKind == JsonValueKind.Number)
+                _streamersPollSeconds = Math.Clamp(legacyPoll.GetUInt32(), 15u, 300u);
             if (root.TryGetProperty("activeProjectFile", out var active))
                 _activeProjectFile = active.GetString();
             if (root.TryGetProperty("startWithWindows", out var autostart)
@@ -268,6 +400,11 @@ internal static class AppSettingsStore
                 defaultAuthor = _defaultAuthor,
                 projectsDirectory = _projectsDirectory,
                 liveIntervalMs = _liveIntervalMs,
+                twitchClientId = _twitchClientId,
+                twitchClientSecretProtected = _twitchClientSecretProtected,
+                kickClientId = _kickClientId,
+                kickClientSecretProtected = _kickClientSecretProtected,
+                streamersPollSeconds = _streamersPollSeconds,
                 activeProjectFile = _activeProjectFile,
                 startWithWindows = _startWithWindows,
                 backlightOffOnExit = _backlightOffOnExit,

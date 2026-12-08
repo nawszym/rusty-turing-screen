@@ -136,6 +136,116 @@ impl Project {
     }
 }
 
+/// Hard limit for the status widget. The panel has room for four avatars and
+/// the widget specification caps the list at four.
+pub const MAX_IS_LIVE_STREAMERS: usize = 4;
+/// A notification page can watch a larger group, but the list stays bounded so
+/// the poller never fans out without limit.
+pub const MAX_NOTIFICATION_STREAMERS: usize = 8;
+pub const DEFAULT_NOTIFICATION_SECONDS: u32 = 30;
+pub const MIN_NOTIFICATION_SECONDS: u32 = 5;
+pub const MAX_NOTIFICATION_SECONDS: u32 = 600;
+
+/// True for the two STREAMERS catalogue kinds.
+pub fn is_streamer_widget(kind: &str) -> bool {
+    matches!(kind, "notifications" | "is-live")
+}
+
+/// One platform a STREAMERS widget can watch. Every platform uses its own
+/// per-user application credentials; the program ships none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Platform {
+    Twitch,
+    Kick,
+}
+
+impl Platform {
+    pub const ALL: [Platform; 2] = [Platform::Twitch, Platform::Kick];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Platform::Twitch => "twitch",
+            Platform::Kick => "kick",
+        }
+    }
+
+    /// Human-readable name used in validation messages and the settings card.
+    pub fn label(self) -> &'static str {
+        match self {
+            Platform::Twitch => "Twitch",
+            Platform::Kick => "Kick",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "twitch" => Some(Platform::Twitch),
+            "kick" => Some(Platform::Kick),
+            _ => None,
+        }
+    }
+}
+
+/// One entry of `props.streamers`, stored as `{ "login": ..., "platform": ... }`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StreamerRef {
+    pub platform: Platform,
+    pub login: String,
+}
+
+impl StreamerRef {
+    pub fn new(platform: Platform, login: &str) -> Self {
+        Self {
+            platform,
+            login: login.trim().to_owned(),
+        }
+    }
+
+    /// Case-insensitive identity used by the poller and the alert queue.
+    pub fn key(&self) -> (Platform, String) {
+        (self.platform, self.login.to_ascii_lowercase())
+    }
+}
+
+/// Streamers stored in `props.streamers`. A streamer is an object with a
+/// `login` and a `platform`; anything else (including the bare strings used
+/// before 1.3) is ignored, exactly like an empty list.
+pub fn streamer_entries(props: &Value) -> Vec<StreamerRef> {
+    props
+        .get("streamers")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let platform = item.get("platform")
+                        .and_then(Value::as_str)
+                        .and_then(Platform::parse)?;
+                    let login = item.get("login").and_then(Value::as_str)?.trim();
+                    if login.is_empty() {
+                        None
+                    } else {
+                        Some(StreamerRef::new(platform, login))
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Platform-specific login rules. Twitch logins are ASCII letters, digits and
+/// underscores; Kick channel slugs may also contain a hyphen. Both are capped
+/// at 25 characters, which is what the platforms themselves accept.
+pub(crate) fn valid_streamer_login(platform: Platform, login: &str) -> bool {
+    let length = login.chars().count();
+    (1..=25).contains(&length)
+        && login.chars().all(|character| {
+            character.is_ascii_alphanumeric()
+                || character == '_'
+                || (platform == Platform::Kick && character == '-')
+        })
+}
+
 /// Returns human-readable problems; an empty vector means the project is valid.
 pub fn validate(project: &Project) -> Vec<String> {
     let mut problems = Vec::new();
@@ -172,6 +282,49 @@ pub fn validate(project: &Project) -> Vec<String> {
         if !SUPPORTED_KINDS.contains(&element.kind.as_str()) {
             problems.push(format!("unknown element type '{}'", element.kind));
         }
+        if is_streamer_widget(&element.kind) {
+            let entries = streamer_entries(&element.props);
+            let limit = if element.kind == "is-live" {
+                MAX_IS_LIVE_STREAMERS
+            } else {
+                MAX_NOTIFICATION_STREAMERS
+            };
+            if entries.len() > limit {
+                problems.push(format!(
+                    "element '{}' has {} streamers; at most {limit} are allowed",
+                    element.id,
+                    entries.len()
+                ));
+            }
+            let mut seen = std::collections::HashSet::new();
+            for streamer in &entries {
+                if !valid_streamer_login(streamer.platform, &streamer.login) {
+                    problems.push(format!(
+                        "element '{}' has an invalid {} login '{}'",
+                        element.id, streamer.platform.label(), streamer.login
+                    ));
+                }
+                if !seen.insert(streamer.key()) {
+                    problems.push(format!(
+                        "element '{}' repeats the {} login '{}'",
+                        element.id, streamer.platform.label(), streamer.login
+                    ));
+                }
+            }
+            if element.kind == "notifications" {
+                let seconds = element.props.get("duration_s")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(DEFAULT_NOTIFICATION_SECONDS as u64);
+                if !(MIN_NOTIFICATION_SECONDS as u64..=MAX_NOTIFICATION_SECONDS as u64)
+                    .contains(&seconds)
+                {
+                    problems.push(format!(
+                        "element '{}' notification duration must be {MIN_NOTIFICATION_SECONDS}..{MAX_NOTIFICATION_SECONDS} s",
+                        element.id
+                    ));
+                }
+            }
+        }
     }
 
     problems
@@ -204,6 +357,15 @@ pub(crate) fn default_props(kind: &str) -> Value {
             "showXAxis": true, "showYAxis": true,
             "axisWidth": 1, "lineWidth": 2
         }),
+        "notifications" => serde_json::json!({
+            "streamers": [], "layout": "side", "duration_s": 30,
+            "text": "{nickname} went live",
+            "font": "", "size": 18, "color": "#FFFFFF", "alpha": 255
+        }),
+        "is-live" => serde_json::json!({
+            "streamers": [], "layout": "auto",
+            "font": "", "size": 12, "color": "#FFFFFF"
+        }),
         _ => Value::Object(serde_json::Map::new()),
     }
 }
@@ -216,6 +378,8 @@ pub(crate) fn default_size(kind: &str) -> (u32, u32) {
         "dynamic" => (480, 320),
         "progress" => (200, 20),
         "line" => (100, 2),
+        "notifications" => (240, 96),
+        "is-live" => (160, 48),
         _ => (100, 100),
     }
 }
@@ -378,6 +542,7 @@ pub fn move_layer(project: &mut Project, id: &str, delta: i32) -> Result<(), Str
 
 pub const SUPPORTED_KINDS: &[&str] = &[
     "text", "image", "rect", "line", "progress", "radial", "linegraph", "dynamic",
+    "notifications", "is-live",
     // Temporary no-op widget used to verify the editor/layer pipeline.
     "placeholder",
 ];
@@ -487,6 +652,16 @@ pub fn supported_widgets() -> Vec<SupportedWidget> {
         SupportedWidget {
             kind: "dynamic".to_owned(),
             category: "dynamic".to_owned(),
+            sensor: String::new(),
+        },
+        SupportedWidget {
+            kind: "notifications".to_owned(),
+            category: "streamers".to_owned(),
+            sensor: String::new(),
+        },
+        SupportedWidget {
+            kind: "is-live".to_owned(),
+            category: "streamers".to_owned(),
             sensor: String::new(),
         },
     ];
@@ -640,11 +815,17 @@ mod tests {
     #[test]
     fn sensor_widgets_are_text_widgets_bound_to_sensors() {
         let catalog = supported_widgets();
-        assert_eq!(catalog.len(), SENSOR_WIDGETS.len() + 4);
+        assert_eq!(catalog.len(), SENSOR_WIDGETS.len() + 6);
         assert_eq!(catalog[0].kind, "text");
         let categories: std::collections::HashSet<&str> =
             catalog.iter().map(|widget| widget.category.as_str()).collect();
-        assert_eq!(categories.len(), 12);
+        assert_eq!(categories.len(), 13);
+        let streamers: Vec<&str> = catalog
+            .iter()
+            .filter(|widget| widget.category == "streamers")
+            .map(|widget| widget.kind.as_str())
+            .collect();
+        assert_eq!(streamers, vec!["notifications", "is-live"]);
 
         let mut project = Project::new("Sensors");
         let id = add_element(&mut project, "sensor-cpu-temp").expect("sensor widget added");
@@ -677,5 +858,98 @@ mod tests {
         });
         let ids: Vec<&str> = project.ordered_elements().iter().map(|e| e.id.as_str()).collect();
         assert_eq!(ids, vec!["back", "front"]);
+    }
+
+    #[test]
+    fn streamer_widgets_have_catalogue_defaults() {
+        let mut project = Project::new("Streamers");
+        let notifications = add_element(&mut project, "notifications").unwrap();
+        let is_live = add_element(&mut project, "is-live").unwrap();
+        let find = |id: &str| project.elements.iter().find(|item| item.id == id).unwrap();
+
+        let notifications = find(&notifications);
+        assert_eq!(notifications.kind, "notifications");
+        assert_eq!(notifications.w, 240);
+        assert_eq!(notifications.h, 96);
+        assert_eq!(notifications.props["layout"], "side");
+        assert_eq!(
+            notifications.props["duration_s"],
+            DEFAULT_NOTIFICATION_SECONDS as u64
+        );
+
+        let is_live = find(&is_live);
+        assert_eq!(is_live.kind, "is-live");
+        assert_eq!(is_live.w, 160);
+        assert_eq!(is_live.h, 48);
+        assert_eq!(is_live.props["layout"], "auto");
+        assert_eq!(streamer_entries(&is_live.props), Vec::<StreamerRef>::new());
+    }
+
+    #[test]
+    fn streamer_validation_rejects_bad_lists_and_duration() {
+        let mut project = Project::new("Streamers");
+        let id = add_element(&mut project, "is-live").unwrap();
+        {
+            let element = project.elements.iter_mut().find(|item| item.id == id).unwrap();
+            element.props["streamers"] = json!([
+                { "login": "alice", "platform": "twitch" },
+                { "login": "bob", "platform": "kick" }
+            ]);
+        }
+        assert!(validate(&project).is_empty());
+
+        {
+            let element = project.elements.iter_mut().find(|item| item.id == id).unwrap();
+            element.props["streamers"] = json!([
+                { "login": "alice", "platform": "twitch" },
+                { "login": "ALICE", "platform": "twitch" },
+                { "login": "alice", "platform": "kick" },
+                { "login": "Bad Name", "platform": "twitch" },
+                { "login": "bad name", "platform": "kick" },
+                { "login": "miau-chan", "platform": "kick" }
+            ]);
+        }
+        let problems = validate(&project);
+        assert!(problems.iter().any(|problem| problem.contains("at most 4")));
+        assert!(problems.iter().any(|problem| problem.contains("repeats the Twitch login")));
+        assert!(problems.iter().any(|problem| problem.contains("invalid Twitch login")));
+        assert!(problems.iter().any(|problem| problem.contains("invalid Kick login")));
+        // The same nickname on two platforms is not a duplicate.
+        assert!(!problems.iter().any(|problem| problem.contains("repeats the Kick login")));
+
+        {
+            let element = project.elements.iter_mut().find(|item| item.id == id).unwrap();
+            element.props["streamers"] = json!([{ "login": "alice", "platform": "twitch" }]);
+        }
+        let notifications = add_element(&mut project, "notifications").unwrap();
+        {
+            let element = project.elements.iter_mut()
+                .find(|item| item.id == notifications).unwrap();
+            element.props["streamers"] = json!([{ "login": "alice", "platform": "twitch" }]);
+            element.props["duration_s"] = json!(2);
+        }
+        let problems = validate(&project);
+        assert!(problems.iter().any(|problem| problem.contains("notification duration")));
+    }
+
+    #[test]
+    fn streamer_entries_only_accept_objects() {
+        let props = json!({
+            "streamers": [
+                { "login": " ArQuel ", "platform": "Twitch" },
+                { "login": "miau-chan", "platform": "kick" },
+                { "login": "ignored", "platform": "youtube" },
+                "legacy-string"
+            ]
+        });
+        let entries = streamer_entries(&props);
+        assert_eq!(
+            entries,
+            vec![
+                StreamerRef::new(Platform::Twitch, "ArQuel"),
+                StreamerRef::new(Platform::Kick, "miau-chan")
+            ]
+        );
+        assert_eq!(entries[0].key(), (Platform::Twitch, "arquel".to_owned()));
     }
 }

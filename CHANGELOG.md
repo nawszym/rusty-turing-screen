@@ -1,5 +1,69 @@
 # Changelog
 
+## 1.2.0 - 2026-12-08
+
+The second feature release adds the STREAMERS widget category with Twitch and
+Kick live detection. Live status is polled by the tray runtime with the official
+APIs; the editor stays fully offline.
+
+### STREAMERS widgets
+
+- New **STREAMERS** category in the Add widget flyout with two entries:
+  **NOTIFICATIONS** and **IS LIVE?**.
+- **NOTIFICATIONS** turns any DYNAMIC page into an alert page. A page that
+  contains the widget is excluded from the 30-second rotation and appears only
+  when one of its streamers goes live, for a per-widget duration of 5 to 600
+  seconds (default 30).
+- The alert shows a circular avatar with the message beside or below it. The
+  template supports `{nickname}`, and font, size, colour and opacity match the
+  text widget.
+- **IS LIVE?** draws one to four circular avatars in a row, a column or a 2 x 2
+  grid chosen from the frame ratio. A red ring means offline, a green ring means
+  live, and offline avatars are dimmed. Resizing the frame scales the avatars.
+- The editor preview is a static offline placeholder; real statuses appear on
+  the panel after Deploy.
+- Several simultaneous live events queue in order, one entry per streamer, and
+  the runtime returns to the previous page when an alert ends. A manual page
+  change or opening the DYNAMIC tab cancels the alert and clears the queue.
+- Widget settings are stored in `project.json` / `dynamic.json` `props`, so the
+  tray renders them without the editor window.
+
+### Streamer rows
+
+- Each streamer is stored as `{ "login", "platform" }` in `props.streamers`. The
+  inspector adds rows with **+**, switches a row to Kick with a checkbox and
+  removes it with **x**. One widget can mix Twitch and Kick streamers, and the
+  same nickname on both platforms is two separate entries.
+- The comma-separated login field is gone. Projects that still store bare
+  strings render as an empty list until their streamers are re-added.
+
+### Twitch
+
+- **App Settings > Twitch streamers** takes the Helix Client ID and Client
+  Secret once.
+- The poller runs on its own thread with a cached app token, resolves only the
+  streamers used by the deployed project, and downloads avatars into
+  `%APPDATA%\RustyTuring\Streamers` only when needed.
+
+### Kick
+
+- **App Settings > Kick streamers** takes the Kick Client ID and Client Secret
+  once. Kick live presence uses the official Kick API: an app token from
+  `id.kick.com/oauth/token`, channel status from
+  `api.kick.com/public/v1/channels` and the profile picture from
+  `api.kick.com/public/v1/users`. Offline Kick channels keep their avatar.
+- Both Client Secrets are DPAPI-encrypted with separate entropy, and one shared
+  poll interval (15-300 seconds, default 30) covers both platforms.
+- Avatars decode PNG, JPEG, WebP and GIF. Kick serves WebP profile pictures, so
+  the decoder set is required for Kick avatars to appear; a broken picture is
+  reported as `avatar_error` and never hides the live status.
+- A missing credential, expired token, rate limit or invalid login never blocks
+  rendering or COM: statuses fall back to offline and the placeholder avatar is
+  drawn. A failure on one platform never marks the other offline.
+- The FFI exports are now `rts_streamers_configure`, `rts_streamers_set_interval`,
+  `rts_streamers_refresh`, `rts_streamers_check` and `rts_streamers_status`; the
+  old `rts_twitch_*` names are removed.
+
 ## 1.1.0 - 2026-12-05
 
 The first feature release since 1.0.0. It adds the DYNAMIC widget: one rotating

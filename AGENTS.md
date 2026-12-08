@@ -17,13 +17,14 @@ GPL-3.0-or-later. Clean-room - never copy code from
 
 | Path | Role |
 |---|---|
-| `Cargo.toml` | workspace: rts-core, rts-cli, rts-ffi, version 1.1.0 |
+| `Cargo.toml` | workspace: rts-core, rts-cli, rts-ffi, version 1.2.0 |
 | `crates/rts-core/src/device.rs` | detection by USB identity, never by COM |
 | `crates/rts-core/src/protocol.rs` | Rev A commands, transport, dirty regions |
 | `crates/rts-core/src/render.rs` | RGB565 framebuffer, primitives, project render, alpha |
 | `crates/rts-core/src/project.rs` | project JSON, validation, widget catalogue |
 | `crates/rts-core/src/dynamic.rs` | DYNAMIC model: 3 pages, full-canvas design space, rotation |
 | `crates/rts-core/src/sensors.rs` | snapshot, history, ADLX, sysinfo, overrides |
+| `crates/rts-core/src/presence.rs` | Twitch + Kick poller, live status, avatar cache |
 | `crates/rts-core/src/runtime.rs` | single tick loop, COM, brightness, clean exit |
 | `crates/rts-core/src/geometry.rs` | gestures, snapping, alignment guides |
 | `crates/rts-core/src/fonts.rs`, `images.rs` | asset stores |
@@ -88,6 +89,21 @@ Expected: zero errors and zero warnings on both toolchains. `dotnet build` build
    every visible ghost (main canvas and all three pages); hidden layers are
    excluded from the candidates. The inner inspector keeps the editor's
    `CenterPanel` with the same three buttons.
+10. STREAMERS: `notifications` and `is-live` draw through `render::draw_element`
+    like every other widget; the editor preview is always the static offline
+    placeholder. `presence.rs` owns the only network thread and talks to Twitch
+    and Kick - the tick loop and the COM writer never wait for either. Any poll
+    or credential error forces that platform's statuses offline; one platform's
+    failure never touches the other. A page that contains `notifications` never
+    rotates; it is shown by the runtime for the widget's `duration_s`, with a
+    bounded FIFO queue and one entry per `(platform, login)` pair. Streamers are
+    stored in `props.streamers` as `{ "login", "platform" }` objects; bare
+    strings are ignored. Logins are validated in `project::validate` (Twitch:
+    1-25 ASCII letters/digits/underscore, Kick: the same plus hyphen; 8 per
+    notification, 4 per `is-live`). Both Client Secrets are DPAPI-encrypted in
+    `settings.json` with separate entropy and passed to Rust only in memory. No
+    Twitch or Kick Client ID or Secret is ever compiled in or shipped: each user
+    registers their own apps and enters them in App Settings.
 
 ## 5. WinUI 3 gotchas
 

@@ -11,10 +11,11 @@ use chrono::{DateTime, Local};
 use serde_json::Value;
 
 use crate::dynamic::DynamicConfig;
-use crate::project::{canvas_size, parse_hex_color, Project};
+use crate::project::{canvas_size, parse_hex_color, Platform, Project, StreamerRef};
 use std::fs;
 use crate::protocol::rgb565;
 use crate::sensors::SensorSnapshot;
+use crate::presence::PresenceSnapshot;
 use crate::{DISPLAY_HEIGHT, DISPLAY_WIDTH};
 
 /// Horizontal advance of `text` in pixels, including kerning. Alignment uses
@@ -451,6 +452,299 @@ pub fn resolve_text(text: &str, snapshot: Option<&SensorSnapshot>) -> String {
     result
 }
 
+/// Anti-aliased coverage of a filled disc of `radius` at `distance` from the
+/// centre. One pixel of transition keeps small avatars from looking jagged.
+fn disc_coverage(distance: f32, radius: f32) -> f32 {
+    if radius <= 0.0 {
+        return 0.0;
+    }
+    (radius + 0.5 - distance).clamp(0.0, 1.0)
+}
+
+/// Coverage of an annulus drawn just inside `radius`.
+fn ring_coverage(distance: f32, radius: f32, thickness: f32) -> f32 {
+    let inner = (radius - thickness).max(0.0);
+    (disc_coverage(distance, radius) - disc_coverage(distance, inner)).clamp(0.0, 1.0)
+}
+
+/// Draws a circular avatar with an optional status ring. `avatar` is already
+/// decoded by the presence poller; `None` paints the built-in silhouette so the
+/// widget never depends on a downloaded file.
+#[allow(clippy::too_many_arguments)]
+fn draw_streamer_circle(
+    frame: &mut Framebuffer,
+    center_x: i32,
+    center_y: i32,
+    radius: f32,
+    avatar: Option<&image::RgbaImage>,
+    ring_color: u16,
+    ring_width: f32,
+    dim: f32,
+) {
+    let radius_px = radius.round().max(1.0) as i32;
+    if let Some(image) = avatar {
+        let diameter = (radius_px * 2).max(1) as u32;
+        let resized = image::imageops::resize(
+            image,
+            diameter,
+            diameter,
+            image::imageops::FilterType::Triangle,
+        );
+        for py in 0..diameter as i32 {
+            for px in 0..diameter as i32 {
+                let dx = (px - radius_px) as f32;
+                let dy = (py - radius_px) as f32;
+                let coverage = disc_coverage((dx * dx + dy * dy).sqrt(), radius);
+                if coverage <= 0.0 {
+                    continue;
+                }
+                let pixel = resized.get_pixel(px as u32, py as u32);
+                let alpha = (pixel[3] as f32 / 255.0) * coverage;
+                if alpha > 0.0 {
+                    let color = rgb565(pixel[0], pixel[1], pixel[2]);
+                    frame.blend(
+                        center_x + px - radius_px,
+                        center_y + py - radius_px,
+                        color,
+                        alpha,
+                    );
+                }
+            }
+        }
+        if dim > 0.0 {
+            for py in -radius_px..=radius_px {
+                for px in -radius_px..=radius_px {
+                    let distance = ((px * px + py * py) as f32).sqrt();
+                    let coverage = disc_coverage(distance, radius);
+                    if coverage > 0.0 {
+                        frame.blend(center_x + px, center_y + py, 0, dim * coverage);
+                    }
+                }
+            }
+        }
+    } else {
+        let background = rgb565(42, 42, 50);
+        let silhouette = rgb565(132, 132, 142);
+        for py in -radius_px..=radius_px {
+            for px in -radius_px..=radius_px {
+                let distance = ((px * px + py * py) as f32).sqrt();
+                let coverage = disc_coverage(distance, radius);
+                if coverage > 0.0 {
+                    frame.blend(center_x + px, center_y + py, background, coverage);
+                }
+            }
+        }
+        frame.disc(
+            center_x,
+            center_y - (radius * 0.18).round() as i32,
+            (radius * 0.30).round().max(1.0) as i32,
+            silhouette,
+        );
+        frame.disc(
+            center_x,
+            center_y + (radius * 0.55).round() as i32,
+            (radius * 0.34).round().max(1.0) as i32,
+            silhouette,
+        );
+    }
+
+    if ring_color != 0 && ring_width > 0.0 {
+        let outer = radius_px + ring_width.ceil() as i32 + 1;
+        for py in -outer..=outer {
+            for px in -outer..=outer {
+                let distance = ((px * px + py * py) as f32).sqrt();
+                let coverage = ring_coverage(distance, radius + ring_width / 2.0, ring_width);
+                if coverage > 0.0 {
+                    frame.blend(center_x + px, center_y + py, ring_color, coverage);
+                }
+            }
+        }
+    }
+}
+
+fn streamer_ring(online: bool) -> u16 {
+    if online {
+        rgb565(0, 230, 118)
+    } else {
+        rgb565(255, 59, 48)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_notifications(
+    frame: &mut Framebuffer,
+    props: &Value,
+    x: i32,
+    y: i32,
+    w: u32,
+    h: u32,
+    font_scale: f32,
+    default_color: &str,
+    default_size: f32,
+    assets_dir: &str,
+    snapshot: Option<&SensorSnapshot>,
+    presence: Option<&PresenceSnapshot>,
+    fonts: &mut HashMap<String, FontArc>,
+) {
+    let entries = crate::project::streamer_entries(props);
+    let chosen = entries
+        .iter()
+        .find(|entry| presence.is_some_and(|data| data.is_live(entry.platform, &entry.login)))
+        .or_else(|| entries.first());
+    let login = chosen
+        .map(|entry| entry.login.clone())
+        .unwrap_or_else(|| "nickname".to_owned());
+    let online = chosen
+        .is_some_and(|entry| presence.is_some_and(|data| data.is_live(entry.platform, &entry.login)));
+    let status = chosen
+        .and_then(|entry| presence.and_then(|data| data.status(entry.platform, &entry.login)));
+    let shown_name = status
+        .map(|item| item.display_name.clone())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| login.clone());
+    let avatar = status.and_then(|item| item.avatar.as_deref());
+
+    let layout = prop_str(props, "layout", "side");
+    let below = layout == "below";
+    let width = w as f32;
+    let height = h as f32;
+    let pad = (width.min(height) * 0.05).max(1.0);
+    let diameter = if below {
+        (height * 0.5).min(width * 0.6)
+    } else {
+        height.min(width * 0.45)
+    }
+    .max(8.0);
+    let radius = diameter / 2.0;
+    let gap = (diameter * 0.16).max(2.0);
+
+    let (center_x, center_y, text_x, text_y, text_w, text_h) = if below {
+        (
+            x + (width / 2.0).round() as i32,
+            y + pad.round() as i32 + radius.round() as i32,
+            x,
+            y + (pad + diameter + gap).round() as i32,
+            w,
+            (height - pad - diameter - gap).max(1.0).round() as u32,
+        )
+    } else {
+        (
+            x + pad.round() as i32 + radius.round() as i32,
+            y + (height / 2.0).round() as i32,
+            x + (pad + diameter + gap).round() as i32,
+            y,
+            (width - pad - diameter - gap).max(1.0).round() as u32,
+            h,
+        )
+    };
+
+    draw_streamer_circle(
+        frame,
+        center_x,
+        center_y,
+        radius,
+        avatar,
+        streamer_ring(online),
+        (radius / 12.0).max(1.0),
+        0.0,
+    );
+
+    let template = prop_str(props, "text", "{nickname} went live");
+    let text = template
+        .replace("{nickname}", &shown_name)
+        .replace("{display_name}", &shown_name);
+    if text.is_empty() || text_w == 0 || text_h == 0 {
+        return;
+    }
+    let mut text_props = props.clone();
+    if let Value::Object(ref mut map) = text_props {
+        map.insert(
+            "align".to_owned(),
+            Value::String(if below { "center" } else { "left" }.to_owned()),
+        );
+        map.insert(
+            "valign".to_owned(),
+            Value::String(if below { "top" } else { "center" }.to_owned()),
+        );
+    }
+    draw_text(
+        frame,
+        &text,
+        &text_props,
+        text_x,
+        text_y,
+        text_w,
+        text_h,
+        font_scale,
+        default_color,
+        default_size,
+        assets_dir,
+        snapshot,
+        fonts,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_is_live(
+    frame: &mut Framebuffer,
+    props: &Value,
+    x: i32,
+    y: i32,
+    w: u32,
+    h: u32,
+    presence: Option<&PresenceSnapshot>,
+) {
+    let mut entries = crate::project::streamer_entries(props);
+    entries.truncate(crate::project::MAX_IS_LIVE_STREAMERS);
+    if entries.is_empty() {
+        // Nothing configured yet: keep the offline placeholder visible so the
+        // widget still has a size in the editor.
+        entries.push(StreamerRef::new(Platform::Twitch, ""));
+    }
+    let count = entries.len();
+    let width = w as f32;
+    let height = h as f32;
+    let layout = prop_str(props, "layout", "auto");
+    let resolved = match layout.as_str() {
+        "row" | "column" | "grid" => layout.as_str(),
+        _ if count == 1 => "single",
+        _ if width / height.max(1.0) >= 1.7 => "row",
+        _ if width / height.max(1.0) <= 0.7 => "column",
+        _ => "grid",
+    };
+    let (columns, rows) = match resolved {
+        "row" => (count, 1),
+        "column" => (1, count),
+        "grid" => (2, count.div_ceil(2)),
+        _ => (1, 1),
+    };
+    let cell_w = width / columns as f32;
+    let cell_h = height / rows as f32;
+    let radius = (cell_w.min(cell_h) * 0.44).max(3.0);
+
+    for (index, entry) in entries.iter().enumerate() {
+        let column = index % columns;
+        let row = index / columns;
+        let center_x = x + ((column as f32 + 0.5) * cell_w).round() as i32;
+        let center_y = y + ((row as f32 + 0.5) * cell_h).round() as i32;
+        let online = !entry.login.is_empty()
+            && presence.is_some_and(|data| data.is_live(entry.platform, &entry.login));
+        let avatar = presence
+            .and_then(|data| data.status(entry.platform, &entry.login))
+            .and_then(|status| status.avatar.as_deref());
+        draw_streamer_circle(
+            frame,
+            center_x,
+            center_y,
+            radius,
+            avatar,
+            streamer_ring(online),
+            (radius / 8.0).max(1.5),
+            if online { 0.0 } else { 0.35 },
+        );
+    }
+}
+
 fn bound_value(props: &Value, key: &str, default: f32, snapshot: Option<&SensorSnapshot>) -> f32 {
     if let Some(id) = props.get("bind").and_then(Value::as_str) {
         if let Some(snapshot) = snapshot {
@@ -478,9 +772,26 @@ fn draw_element(
     default_size: f32,
     assets_dir: &str,
     snapshot: Option<&SensorSnapshot>,
+    presence: Option<&PresenceSnapshot>,
     fonts: &mut HashMap<String, FontArc>,
 ) {
     match kind {
+        "notifications" => draw_notifications(
+            frame,
+            props,
+            x,
+            y,
+            w,
+            h,
+            font_scale,
+            default_color,
+            default_size,
+            assets_dir,
+            snapshot,
+            presence,
+            fonts,
+        ),
+        "is-live" => draw_is_live(frame, props, x, y, w, h, presence),
         "rect" => {
             let color = prop_color(props, "color", default_color);
             frame.fill_rect(x, y, w, h, color);
@@ -707,6 +1018,7 @@ fn draw_dynamic(
     page_index: usize,
     x: i32, y: i32, w: u32, h: u32,
     snapshot: Option<&SensorSnapshot>,
+    presence: Option<&PresenceSnapshot>,
     assets_dir: &str,
     fonts: &mut HashMap<String, FontArc>,
 ) {
@@ -735,7 +1047,7 @@ fn draw_dynamic(
         let ph = (element.h as f32 * fy).round().max(1.0) as u32;
         draw_element(
             frame, &element.kind, &element.props, px, py, pw, ph,
-            content_scale, "#FFFFFF", 16.0, assets_dir, snapshot, fonts,
+            content_scale, "#FFFFFF", 16.0, assets_dir, snapshot, presence, fonts,
         );
     }
 }
@@ -762,6 +1074,19 @@ pub fn render_project_with_sensors_dynamic(
     snapshot: Option<&SensorSnapshot>,
     dynamic: Option<(&DynamicConfig, usize)>,
 ) -> Result<RenderResult, String> {
+    render_project_with_sensors_dynamic_streamers(project_json, assets_dir, snapshot, dynamic, None)
+}
+
+/// Runtime variant that also receives the streamer presence snapshot. The
+/// editor keeps calling the function above, so its preview never touches the
+/// network and always draws the offline placeholder.
+pub fn render_project_with_sensors_dynamic_streamers(
+    project_json: &str,
+    assets_dir: &str,
+    snapshot: Option<&SensorSnapshot>,
+    dynamic: Option<(&DynamicConfig, usize)>,
+    presence: Option<&PresenceSnapshot>,
+) -> Result<RenderResult, String> {
     let project: Project = serde_json::from_str(project_json)
         .map_err(|error| format!("invalid project JSON: {error}"))?;
     let background = parse_hex_color(&project.background)
@@ -773,7 +1098,7 @@ pub fn render_project_with_sensors_dynamic(
     let mut frame = Framebuffer::new(background, width, height);
     let mut fonts: HashMap<String, FontArc> = HashMap::new();
     draw_project_elements(
-        &mut frame, &project, assets_dir, snapshot, dynamic, &mut fonts, false,
+        &mut frame, &project, assets_dir, snapshot, dynamic, presence, &mut fonts, false,
     );
     let bgra = frame.to_bgra();
     Ok(RenderResult {
@@ -793,6 +1118,7 @@ fn draw_project_elements(
     assets_dir: &str,
     snapshot: Option<&SensorSnapshot>,
     dynamic: Option<(&DynamicConfig, usize)>,
+    presence: Option<&PresenceSnapshot>,
     fonts: &mut HashMap<String, FontArc>,
     skip_dynamic: bool,
 ) {
@@ -804,7 +1130,7 @@ fn draw_project_elements(
             if let Some((config, page)) = dynamic {
                 draw_dynamic(
                     frame, config, page, element.x, element.y, element.w, element.h,
-                    snapshot, assets_dir, fonts,
+                    snapshot, presence, assets_dir, fonts,
                 );
             }
             continue;
@@ -813,7 +1139,7 @@ fn draw_project_elements(
             frame, &element.kind, &element.props,
             element.x, element.y, element.w, element.h,
             1.0, "#000000", 20.0,
-            assets_dir, snapshot, fonts,
+            assets_dir, snapshot, presence, fonts,
         );
     }
 }
@@ -904,7 +1230,7 @@ pub fn render_dynamic_edit_preview(
         if layers.main_canvas {
             frame.set_opacity(ghost);
             draw_project_elements(
-                &mut frame, &project, assets_dir, snapshot, None, &mut fonts, true,
+                &mut frame, &project, assets_dir, snapshot, None, None, &mut fonts, true,
             );
         }
 
@@ -915,7 +1241,7 @@ pub fn render_dynamic_edit_preview(
             }
             draw_dynamic(
                 &mut frame, dynamic, index, 0, 0, width, height,
-                snapshot, assets_dir, &mut fonts,
+                snapshot, None, assets_dir, &mut fonts,
             );
         }
 
@@ -932,7 +1258,7 @@ pub fn render_dynamic_edit_preview(
     if layers.pages.get(active_page).copied().unwrap_or(false) {
         draw_dynamic(
             &mut frame, dynamic, active_page, 0, 0, width, height,
-            snapshot, assets_dir, &mut fonts,
+            snapshot, None, assets_dir, &mut fonts,
         );
     }
 

@@ -854,6 +854,61 @@ pub extern "C" fn rts_dynamic_set_config(json_data: *const c_char) -> *mut c_cha
     respond(Ok(json!({ "ok": true })))
 }
 
+/// Installs one platform's app credentials. The Client Secret arrives already
+/// decrypted by C# and is kept in memory only; it is never returned. An empty
+/// pair disables that platform without touching the other one.
+#[no_mangle]
+pub extern "C" fn rts_streamers_configure(
+    platform: *const c_char,
+    client_id: *const c_char,
+    client_secret: *const c_char,
+) -> *mut c_char {
+    let result = (|| -> Result<Value> {
+        let platform = parse_platform(&unsafe { read_input(platform) })?;
+        let client_id = unsafe { read_input(client_id) };
+        let client_secret = unsafe { read_input(client_secret) };
+        rts_core::presence::configure(platform, &client_id, &client_secret);
+        Ok(rts_core::presence::status_json())
+    })();
+    respond(result)
+}
+
+/// Sets the shared poll cadence in milliseconds. Rust clamps it to 15..300 s.
+#[no_mangle]
+pub extern "C" fn rts_streamers_set_interval(interval_ms: i32) -> *mut c_char {
+    rts_core::presence::set_interval_ms(interval_ms.max(0) as u64);
+    respond(Ok(rts_core::presence::status_json()))
+}
+
+/// Wakes the poller so the next tick happens immediately.
+#[no_mangle]
+pub extern "C" fn rts_streamers_refresh() -> *mut c_char {
+    rts_core::presence::refresh_now();
+    respond(Ok(rts_core::presence::status_json()))
+}
+
+/// Blocking credential and presence check for one platform. C# calls it on a
+/// worker thread from the settings card, never from the UI thread or the render
+/// loop.
+#[no_mangle]
+pub extern "C" fn rts_streamers_check(platform: *const c_char) -> *mut c_char {
+    let result = (|| -> Result<Value> {
+        let platform = parse_platform(&unsafe { read_input(platform) })?;
+        Ok(rts_core::presence::check_now(platform))
+    })();
+    respond(result)
+}
+
+#[no_mangle]
+pub extern "C" fn rts_streamers_status() -> *mut c_char {
+    respond(Ok(rts_core::presence::status_json()))
+}
+
+fn parse_platform(value: &str) -> Result<rts_core::project::Platform> {
+    rts_core::project::Platform::parse(value)
+        .ok_or_else(|| anyhow::anyhow!("unknown streamer platform '{value}'"))
+}
+
 /// Freezes the current sensor snapshot for editor previews. Called when a
 /// project is opened or created; Deploy and the runtime keep using live data.
 #[no_mangle]
