@@ -981,7 +981,7 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [[package]]
 name = "rts-cli"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -991,7 +991,7 @@ dependencies = [
 
 [[package]]
 name = "rts-core"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
  "ab_glyph",
  "adlx-lite",
@@ -1008,7 +1008,7 @@ dependencies = [
 
 [[package]]
 name = "rts-ffi"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
  "anyhow",
  "rts-core",

@@ -101,6 +101,8 @@ struct State {
     project: Option<(String, String)>,
     /// Deployed project files are the source of truth for the panel.
     project_file: Option<(String, String)>,
+    /// Pre-parsed project cached in memory so ticks avoid disk reads and JSON parsing.
+    parsed_project: Option<Arc<crate::project::Project>>,
     mode: RuntimeMode,
     editing: bool,
     force: bool,
@@ -146,6 +148,7 @@ impl RtsRuntime {
             state: Mutex::new(State {
                 project: None,
                 project_file: None,
+                parsed_project: None,
                 mode: RuntimeMode::Running,
                 editing: false,
                 force: false,
@@ -184,8 +187,12 @@ impl RtsRuntime {
     }
 
     pub fn set_project(&self, json: String, assets_dir: String) {
+        let parsed = serde_json::from_str::<crate::project::Project>(&json)
+            .ok()
+            .map(Arc::new);
         let mut state = self.inner.state.lock().expect("runtime state poisoned");
         state.project = Some((json, assets_dir));
+        state.parsed_project = parsed;
         state.status.project_loaded = true;
         state.force = true;
         drop(state);
@@ -198,19 +205,22 @@ impl RtsRuntime {
     /// not change what the panel shows until those files are deployed again.
     pub fn set_project_file(&self, path: String, assets_dir: String) {
         let project_text = fs::read_to_string(&path).unwrap_or_default();
+        let parsed = serde_json::from_str::<crate::project::Project>(&project_text)
+            .ok()
+            .map(Arc::new);
         let dynamic_json = Path::new(&path)
             .parent()
             .map(|parent| parent.join("dynamic.json"))
             .and_then(|file| fs::read_to_string(file).ok())
             .unwrap_or_default();
-        let landscape = serde_json::from_str::<Value>(&project_text)
-            .ok()
-            .and_then(|value| value.get("orientation").and_then(Value::as_str)
-                .map(|orientation| orientation == "landscape"))
+        let landscape = parsed
+            .as_ref()
+            .map(|project| project.orientation == "landscape")
             .unwrap_or(true);
         let mut state = self.inner.state.lock().expect("runtime state poisoned");
         state.project = None;
         state.project_file = Some((path, assets_dir));
+        state.parsed_project = parsed;
         state.status.project_loaded = true;
         state.force = true;
         // A deploy starts from a clean alert state: the new files define a new
@@ -233,10 +243,17 @@ impl RtsRuntime {
         self.inner.wake.notify_all();
     }
 
+    /// Seeds `last_frame` after an explicit Deploy already pushed `native` to
+    /// the panel, preventing the runtime from sending a duplicate full frame.
+    pub fn seed_last_frame(&self, native: Vec<u16>) {
+        *self.inner.last_frame.lock().expect("runtime frame poisoned") = Some(native);
+    }
+
     pub fn clear_project(&self) {
         let mut state = self.inner.state.lock().expect("runtime state poisoned");
         state.project = None;
         state.project_file = None;
+        state.parsed_project = None;
         state.status.project_loaded = false;
         state.notification_active = None;
         state.notification_queue.clear();
@@ -492,6 +509,7 @@ impl RtsRuntime {
 }
 
 fn worker_loop(inner: Arc<Inner>) {
+    let mut disconnected_ticks: u32 = 0;
     loop {
         // Release the COM port at a safe point, never while holding state.
         // Lock order is always screen -> state; reversing it would deadlock.
@@ -514,7 +532,7 @@ fn worker_loop(inner: Arc<Inner>) {
             inner.wake.notify_all();
         }
 
-        let (project, project_file, force, mode, editing, brightness) = {
+        let (project, project_file, parsed_project, force, mode, editing, brightness) = {
             let mut state = inner.state.lock().expect("runtime state poisoned");
             if state.stop {
                 break;
@@ -541,6 +559,7 @@ fn worker_loop(inner: Arc<Inner>) {
             (
                 state.project.clone(),
                 state.project_file.clone(),
+                state.parsed_project.clone(),
                 state.force,
                 state.mode,
                 state.editing,
@@ -645,13 +664,21 @@ fn worker_loop(inner: Arc<Inner>) {
             }
         }
 
-        let has_project = project.is_some() || project_file.is_some();
+        let has_project = parsed_project.is_some() || project.is_some() || project_file.is_some();
         // A forced refresh must still respect Paused: Deploy owns the only
         // explicit send while the editor is open.
         let should_push = mode == RuntimeMode::Running && !editing
             && (force || dynamic_changed || has_project);
+        let mut connected_now = true;
         if should_push {
-            let pushed = if let Some((json, assets)) = project {
+            let assets = project
+                .as_ref()
+                .map(|(_, a)| a.as_str())
+                .or_else(|| project_file.as_ref().map(|(_, a)| a.as_str()))
+                .unwrap_or("");
+            let pushed = if let Some(parsed) = parsed_project.as_deref() {
+                tick_parsed(&inner, parsed, assets)
+            } else if let Some((json, assets)) = project {
                 tick(&inner, &json, &assets)
             } else if let Some((path, assets)) = project_file {
                 match std::fs::read_to_string(&path) {
@@ -669,6 +696,7 @@ fn worker_loop(inner: Arc<Inner>) {
             };
             let mut state = inner.state.lock().expect("runtime state poisoned");
             state.force = false;
+            connected_now = state.status.connected;
             if pushed {
                 state.status.last_push_ms = now_ms();
                 state.status.frames_pushed += 1;
@@ -676,7 +704,19 @@ fn worker_loop(inner: Arc<Inner>) {
             drop(state);
         }
 
-        let interval = Duration::from_millis(inner.interval.load(Ordering::Relaxed));
+        if connected_now {
+            disconnected_ticks = 0;
+        } else {
+            disconnected_ticks = disconnected_ticks.saturating_add(1);
+        }
+        let base_ms = inner.interval.load(Ordering::Relaxed);
+        let wait_ms = if disconnected_ticks > 1 {
+            // Back off port enumeration when the screen is unplugged.
+            (base_ms.saturating_mul(disconnected_ticks.min(4) as u64)).min(5_000)
+        } else {
+            base_ms
+        };
+        let interval = Duration::from_millis(wait_ms);
         let (state, _) = inner.wake
             .wait_timeout(inner.state.lock().expect("runtime state poisoned"), interval)
             .expect("runtime state poisoned");
@@ -688,6 +728,18 @@ fn worker_loop(inner: Arc<Inner>) {
 }
 
 fn tick(inner: &Inner, json: &str, assets: &str) -> bool {
+    let parsed: crate::project::Project = match serde_json::from_str(json) {
+        Ok(project) => project,
+        Err(error) => {
+            let mut state = inner.state.lock().expect("runtime state poisoned");
+            state.status.last_error = Some(format!("invalid project JSON: {error}"));
+            return false;
+        }
+    };
+    tick_parsed(inner, &parsed, assets)
+}
+
+fn tick_parsed(inner: &Inner, project: &crate::project::Project, assets: &str) -> bool {
     let result = (|| -> Result<bool, String> {
         let mut screen_guard = inner.screen.lock().expect("runtime screen poisoned");
         if screen_guard.is_none() {
@@ -707,19 +759,26 @@ fn tick(inner: &Inner, json: &str, assets: &str) -> bool {
             state.status.sensor_ready = snapshot.values.values().any(|value| value.available);
         }
 
-        let (dynamic, dynamic_page) = {
+        let (dynamic, dynamic_page, active_alert) = {
             let state = inner.state.lock().expect("runtime state poisoned");
-            (state.dynamic.clone(), state.dynamic_page)
+            (
+                state.dynamic.clone(),
+                state.dynamic_page,
+                state.notification_active.as_ref().map(|n| n.streamer.clone()),
+            )
         };
         // Snapshot only on the runtime path; the editor preview keeps using the
         // overload without presence, so it never depends on the network.
-        let presence_snapshot = presence::snapshot();
-        let frame = render::render_project_with_sensors_dynamic_streamers(
-            json, assets, Some(&snapshot),
+        let mut presence_snapshot = presence::snapshot();
+        presence_snapshot.active_alert = active_alert;
+        let (rgb565, width, height) = render::render_project_rgb565_parsed(
+            project,
+            assets,
+            Some(&snapshot),
             dynamic.as_ref().map(|config| (config, dynamic_page)),
             Some(&presence_snapshot),
-        )?;
-        let native = render::rotate_to_native(&frame)?;
+        );
+        let native = render::rotate_rgb565_to_native(&rgb565, width, height)?;
         let mut previous = inner.last_frame.lock().expect("runtime frame poisoned");
         if previous.as_ref() == Some(&native) {
             return Ok(false);
@@ -965,6 +1024,46 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn dirty_rects_splits_far_apart_widgets_instead_of_full_frame() {
+        let w = 320usize;
+        let h = 480usize;
+        let old = vec![0u16; w * h];
+        let mut next = old.clone();
+
+        // Identical frames produce no dirty regions.
+        assert!(compute_dirty_rects(&old, &next, w, h).is_empty());
+
+        // Change a 10x10 patch in the top-left and a 10x10 patch in the bottom-right.
+        for y in 4..14 {
+            for x in 4..14 {
+                next[y * w + x] = 0xFFFF;
+            }
+        }
+        for y in 460..470 {
+            for x in 300..310 {
+                next[y * w + x] = 0xF800;
+            }
+        }
+
+        let rects = compute_dirty_rects(&old, &next, w, h);
+        assert_eq!(rects.len(), 2);
+        let total_area: usize = rects.iter().map(|r| r.area()).sum();
+        assert_eq!(total_area, 200);
+        assert!(rects.contains(&DirtyRect { x0: 4, y0: 4, x1: 13, y1: 13 }));
+        assert!(rects.contains(&DirtyRect { x0: 300, y0: 460, x1: 309, y1: 469 }));
+    }
+
+    #[test]
+    fn dirty_rects_falls_back_to_full_frame_when_mostly_changed() {
+        let w = 320usize;
+        let h = 480usize;
+        let old = vec![0u16; w * h];
+        let next = vec![0xFFFFu16; w * h];
+        let rects = compute_dirty_rects(&old, &next, w, h);
+        assert_eq!(rects, vec![DirtyRect { x0: 0, y0: 0, x1: w - 1, y1: h - 1 }]);
+    }
 }
 
 /// Adds a streamer to the poller target list, ignoring platform-independent
@@ -1052,42 +1151,176 @@ fn enqueue_notification(state: &mut State, streamer: &crate::project::StreamerRe
     state.notification_queue.push_back(streamer.clone());
 }
 
-fn push_changed(screen: &Screen, previous: Option<&Vec<u16>>, native: &[u16]) -> Result<(), String> {
-    let width = DISPLAY_WIDTH as usize;
-    let height = DISPLAY_HEIGHT as usize;
-    if previous.is_none() {
-        return screen.send_region(0, 0, DISPLAY_WIDTH as u16, DISPLAY_HEIGHT as u16, native);
+/// Splits changed pixels into tight dirty rectangles using a 16x16 tile grid.
+/// Far-apart widgets (e.g. a clock at the top and a chart at the bottom) are
+/// sent as separate small regions instead of one huge bounding box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DirtyRect {
+    x0: usize,
+    y0: usize,
+    x1: usize,
+    y1: usize,
+}
+
+impl DirtyRect {
+    fn area(self) -> usize {
+        (self.x1 - self.x0 + 1) * (self.y1 - self.y0 + 1)
     }
-    let old = previous.unwrap();
-    let mut x0 = width;
-    let mut y0 = height;
-    let mut x1 = 0usize;
-    let mut y1 = 0usize;
-    for y in 0..height {
-        for x in 0..width {
-            if old[y * width + x] != native[y * width + x] {
-                x0 = x0.min(x);
-                y0 = y0.min(y);
-                x1 = x1.max(x);
-                y1 = y1.max(y);
+
+    fn union(self, other: Self) -> Self {
+        Self {
+            x0: self.x0.min(other.x0),
+            y0: self.y0.min(other.y0),
+            x1: self.x1.max(other.x1),
+            y1: self.y1.max(other.y1),
+        }
+    }
+}
+
+fn compute_dirty_rects(old: &[u16], native: &[u16], width: usize, height: usize) -> Vec<DirtyRect> {
+    const TILE: usize = 16;
+    // Merging two rects is cheaper than paying an extra 20 ms COOLDOWN when
+    // the union wastes fewer than ~600 pixels (~1200 bytes at 115200 baud).
+    const MERGE_WASTE_LIMIT: usize = 600;
+
+    let tiles_x = width.div_ceil(TILE);
+    let tiles_y = height.div_ceil(TILE);
+    let mut dirty_tiles = vec![false; tiles_x * tiles_y];
+    let mut any_dirty = false;
+
+    for ty in 0..tiles_y {
+        let py0 = ty * TILE;
+        let py1 = (py0 + TILE).min(height);
+        for tx in 0..tiles_x {
+            let px0 = tx * TILE;
+            let px1 = (px0 + TILE).min(width);
+            'tile: for y in py0..py1 {
+                let row = y * width;
+                if old[row + px0..row + px1] != native[row + px0..row + px1] {
+                    dirty_tiles[ty * tiles_x + tx] = true;
+                    any_dirty = true;
+                    break 'tile;
+                }
             }
         }
     }
-    if x1 < x0 || y1 < y0 {
-        return Ok(());
+    if !any_dirty {
+        return Vec::new();
     }
 
-    let region_w = (x1 - x0 + 1) as u16;
-    let region_h = (y1 - y0 + 1) as u16;
-    if (region_w as usize) * (region_h as usize) > (width * height) * 3 / 4 {
+    // Build horizontal runs of dirty tiles and merge vertically matching spans.
+    let mut rects: Vec<DirtyRect> = Vec::new();
+    for ty in 0..tiles_y {
+        let mut tx = 0;
+        while tx < tiles_x {
+            if !dirty_tiles[ty * tiles_x + tx] {
+                tx += 1;
+                continue;
+            }
+            let start = tx;
+            while tx < tiles_x && dirty_tiles[ty * tiles_x + tx] {
+                tx += 1;
+            }
+            let x0 = start * TILE;
+            let x1 = (tx * TILE).min(width) - 1;
+            let y0 = ty * TILE;
+            let y1 = ((ty + 1) * TILE).min(height) - 1;
+            if let Some(prev) = rects
+                .iter_mut()
+                .find(|r| r.x0 == x0 && r.x1 == x1 && r.y1 + 1 == y0)
+            {
+                prev.y1 = y1;
+            } else {
+                rects.push(DirtyRect { x0, y0, x1, y1 });
+            }
+        }
+    }
+
+    // Tighten each tile-aligned rect to exact changed pixel bounds.
+    let mut tight: Vec<DirtyRect> = Vec::with_capacity(rects.len());
+    for rect in rects {
+        let mut x0 = rect.x1 + 1;
+        let mut y0 = rect.y1 + 1;
+        let mut x1 = rect.x0;
+        let mut y1 = rect.y0;
+        for y in rect.y0..=rect.y1 {
+            let row = y * width;
+            for x in rect.x0..=rect.x1 {
+                if old[row + x] != native[row + x] {
+                    x0 = x0.min(x);
+                    y0 = y0.min(y);
+                    x1 = x1.max(x);
+                    y1 = y1.max(y);
+                }
+            }
+        }
+        if x0 <= x1 && y0 <= y1 {
+            tight.push(DirtyRect { x0, y0, x1, y1 });
+        }
+    }
+
+    // Greedily merge pairs of rects when merging saves a 20 ms command cooldown
+    // without wasting many unchanged pixels.
+    let mut merged = true;
+    while merged && tight.len() > 1 {
+        merged = false;
+        'outer: for i in 0..tight.len() {
+            for j in (i + 1)..tight.len() {
+                let u = tight[i].union(tight[j]);
+                let combined = tight[i].area() + tight[j].area();
+                if u.area() <= combined + MERGE_WASTE_LIMIT {
+                    tight[i] = u;
+                    tight.remove(j);
+                    merged = true;
+                    break 'outer;
+                }
+            }
+        }
+    }
+
+    let total_area: usize = tight.iter().map(|r| r.area()).sum();
+    if total_area > (width * height) * 3 / 4 {
+        return vec![DirtyRect {
+            x0: 0,
+            y0: 0,
+            x1: width - 1,
+            y1: height - 1,
+        }];
+    }
+    tight
+}
+
+fn push_changed(screen: &Screen, previous: Option<&Vec<u16>>, native: &[u16]) -> Result<(), String> {
+    let width = DISPLAY_WIDTH as usize;
+    let height = DISPLAY_HEIGHT as usize;
+    let Some(old) = previous else {
+        return screen.send_region(0, 0, DISPLAY_WIDTH as u16, DISPLAY_HEIGHT as u16, native);
+    };
+    let rects = compute_dirty_rects(old, native, width, height);
+    if rects.is_empty() {
+        return Ok(());
+    }
+    if rects.len() == 1
+        && rects[0].x0 == 0
+        && rects[0].y0 == 0
+        && rects[0].x1 + 1 == width
+        && rects[0].y1 + 1 == height
+    {
         return screen.send_region(0, 0, DISPLAY_WIDTH as u16, DISPLAY_HEIGHT as u16, native);
     }
 
-    let mut packed = Vec::with_capacity(region_w as usize * region_h as usize);
-    for y in y0..=y1 {
-        let start = y * width + x0;
-        let end = y * width + x1 + 1;
-        packed.extend_from_slice(&native[start..end]);
+    let mut packed = Vec::new();
+    for rect in rects {
+        let region_w = (rect.x1 - rect.x0 + 1) as u16;
+        let region_h = (rect.y1 - rect.y0 + 1) as u16;
+        packed.clear();
+        packed.reserve(region_w as usize * region_h as usize);
+        for y in rect.y0..=rect.y1 {
+            let start = y * width + rect.x0;
+            let end = y * width + rect.x1 + 1;
+            packed.extend_from_slice(&native[start..end]);
+        }
+        screen.send_region(rect.x0 as u16, rect.y0 as u16, region_w, region_h, &packed)?;
     }
-    screen.send_region(x0 as u16, y0 as u16, region_w, region_h, &packed)
+    Ok(())
 }

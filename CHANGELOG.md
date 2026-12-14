@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.3.0 - 2026-12-14
+
+Performance, memory, USB throughput, and Windows 11 / WinUI 3 UI overhaul.
+
+### Performance & low-RAM engine
+
+- **Sensors & tray runtime**: replaced `sysinfo::refresh_all()` (which scanned the full OS process table every second) with targeted CPU and memory refreshes, reused `Disks`, `Networks` and `WMIConnection` across ticks, and tuned `LhmSensorBridge` to CPU-only with proper `Computer.Close()` cleanup and zero idle polling when unelevated.
+- **Renderer**: added bounded decoded/resized image caches (`path + mtime`), fast opaque paths and fixed-point integer alpha blending in `Framebuffer`, bit-shift `to_bgra()`, single-pass `resolve_text()`, and a runtime-only `render_project_rgb565_parsed()` path that skips allocating the 614 KB BGRA preview buffer on ticks.
+- **USB protocol & dirty regions**: `Screen::send_region` now streams a region as a single writer transaction with a stack chunk buffer; `runtime.rs` caches the parsed `Project`, splits updates into multi-rect dirty regions via a 16×16 tile grid, seeds `last_frame` after Deploy to avoid duplicate full-frame transfers, and backs off port scans when unplugged.
+- **HTTP & release build**: `presence.rs` reuses one `ureq::Agent` (TLS session and connection pooling); added `[profile.release]` with thin LTO, single codegen unit, and symbol stripping.
+
+### Windows 11 / WinUI 3 UI & editors
+
+- **Home & Assets**: rebuilt the Projects gallery and Assets (Fonts & Images) with uniform responsive Fluent 2 cards, live rendered project thumbnails, low-RAM `DecodePixelWidth = 240` image thumbnails, count badges, orientation/status pills, and horizontal Home action cards.
+- **Editor & DYNAMIC**: added single-click select-and-drag, live 60 FPS drag preview in DYNAMIC, live drag coordinates HUD (`X, Y · W×H`), canvas background color picker (`BG`), Undo/Redo (`Ctrl+Z`/`Ctrl+Y` + toolbar buttons), Duplicate (`Ctrl+D`), consistent `Delete`/`Escape` and arrow nudging (`±1 px` / `Shift+±10 px`), smart layer titles/icons, and an unsaved-changes confirmation dialog.
+- **App Settings & shell**: upgraded checkboxes to native `ToggleSwitch`, added an `LHM · Admin` badge, wrapped Twitch/Kick settings in collapsible `Expander` cards with live header status dots, added a live hardware status pill and unsaved dot to the bottom bar, hid the unused back button, and auto-dismissed success `InfoBar` banners.
+- **STREAMERS**: `NOTIFICATIONS` now renders the exact streamer that triggered the active alert in multi-streamer widgets; `StreamerEditor` refreshes labels on EN/PL language switch and reloads newly added fonts without restarting.
+
 ## 1.2.0 - 2026-12-08
 
 The second feature release adds the STREAMERS widget category with Twitch and

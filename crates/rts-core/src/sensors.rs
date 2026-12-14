@@ -139,31 +139,62 @@ fn apply_overrides(values: &mut HashMap<String, SensorValue>, overrides: &[Senso
 
 struct Collector {
     system: System,
+    disks: Disks,
+    networks: Networks,
+    tick_count: u64,
     previous_net: Option<(u64, u64, Instant)>,
     adlx: Option<adlx_lite::helper::AdlxHelper>,
+    wmi: Option<wmi::WMIConnection>,
 }
 
 impl Collector {
     fn new() -> Self {
-        // sysinfo needs two samples before global CPU usage is meaningful.
-        let mut system = System::new_all();
-        system.refresh_all();
-        thread::sleep(Duration::from_millis(250));
-        system.refresh_all();
+        // Only refresh CPU & memory (never enumerate all OS processes, which
+        // wastes megabytes of RAM and significant CPU every second).
+        let mut system = System::new();
+        system.refresh_cpu_usage();
+        system.refresh_memory();
+        thread::sleep(Duration::from_millis(200));
+        system.refresh_cpu_usage();
 
-        Self { system, previous_net: None, adlx: None }
+        let disks = Disks::new_with_refreshed_list();
+        let networks = Networks::new_with_refreshed_list();
+
+        Self {
+            system,
+            disks,
+            networks,
+            tick_count: 0,
+            previous_net: None,
+            adlx: None,
+            wmi: None,
+        }
     }
 
     fn poll(&mut self) -> HashMap<String, SensorValue> {
-        let mut values = HashMap::new();
-        self.system.refresh_all();
-        let disks = Disks::new_with_refreshed_list();
-        let networks = Networks::new_with_refreshed_list();
-        collect_system(&self.system, &disks, &networks, &mut self.previous_net, &mut values);
+        let mut values = HashMap::with_capacity(24);
+        self.system.refresh_cpu_usage();
+        self.system.refresh_memory();
+        // Refresh disk capacity every 15 ticks (15 s) and re-enumerate network
+        // interfaces every 30 ticks (30 s); counters refresh every tick.
+        if self.tick_count > 0 && self.tick_count % 15 == 0 {
+            self.disks.refresh(true);
+        }
+        self.networks.refresh(self.tick_count > 0 && self.tick_count % 30 == 0);
+        self.tick_count = self.tick_count.wrapping_add(1);
+
+        collect_system(
+            &self.system,
+            &self.disks,
+            &self.networks,
+            &mut self.previous_net,
+            &mut values,
+        );
         mark_cpu_temp_unavailable(&mut values);
         self.ensure_adlx();
+        let wddm_usage = self.wddm_gpu_usage();
         if let Some(helper) = &self.adlx {
-            collect_amd_gpu(helper, &mut values);
+            collect_amd_gpu(helper, wddm_usage, &mut values);
         }
         values
     }
@@ -171,6 +202,35 @@ impl Collector {
     fn ensure_adlx(&mut self) {
         if self.adlx.is_none() {
             self.adlx = adlx_lite::helper::AdlxHelper::new().ok();
+        }
+    }
+
+    fn wddm_gpu_usage(&mut self) -> Option<f64> {
+        use serde::Deserialize;
+        use wmi::{COMLibrary, WMIConnection};
+
+        #[derive(Deserialize)]
+        #[serde(rename = "Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine")]
+        struct Engine {
+            #[serde(rename = "UtilizationPercentage")]
+            utilization: u64,
+        }
+
+        if self.wmi.is_none() {
+            let com = COMLibrary::new().ok()?;
+            self.wmi = WMIConnection::new(com.into()).ok();
+        }
+        let connection = self.wmi.as_ref()?;
+        match connection.raw_query::<Engine>(
+            "SELECT UtilizationPercentage FROM \
+             Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine",
+        ) {
+            Ok(engines) => engines.iter().map(|engine| engine.utilization).max().map(|v| v as f64),
+            Err(_) => {
+                // Drop stale connection so the next tick reconnects cleanly.
+                self.wmi = None;
+                None
+            }
         }
     }
 }
@@ -287,35 +347,16 @@ fn mark_cpu_temp_unavailable(values: &mut HashMap<String, SensorValue>) {
 
 /// WDDM busiest-engine utilization - exactly the value Task Manager shows.
 /// ADLX reports a different AMD-specific metric, so it is only a fallback.
+#[cfg(test)]
 fn busiest_engine_utilization(utilizations: &[u64]) -> Option<f64> {
     utilizations.iter().copied().max().map(|value| value as f64)
 }
 
-fn wddm_gpu_usage() -> Option<f64> {
-    use serde::Deserialize;
-    use wmi::{COMLibrary, WMIConnection};
-
-    #[derive(Deserialize)]
-    #[serde(rename = "Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine")]
-    struct Engine {
-        #[serde(rename = "UtilizationPercentage")]
-        utilization: u64,
-    }
-
-    let com = COMLibrary::new().ok()?;
-    let connection = WMIConnection::new(com.into()).ok()?;
-    let engines: Vec<Engine> = connection
-        .raw_query(
-            "SELECT UtilizationPercentage FROM \
-             Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine",
-        )
-        .ok()?;
-    busiest_engine_utilization(
-        &engines.iter().map(|engine| engine.utilization).collect::<Vec<_>>(),
-    )
-}
-
-fn collect_amd_gpu(helper: &adlx_lite::helper::AdlxHelper, values: &mut HashMap<String, SensorValue>) {
+fn collect_amd_gpu(
+    helper: &adlx_lite::helper::AdlxHelper,
+    wddm_usage: Option<f64>,
+    values: &mut HashMap<String, SensorValue>,
+) {
     let Ok(system) = helper.system().gpus() else { return; };
     let Ok(gpu) = system.at(0) else {
         values.insert("gpu0.usage".to_owned(), SensorValue::unavailable("gpu0.usage"));
@@ -345,7 +386,7 @@ fn collect_amd_gpu(helper: &adlx_lite::helper::AdlxHelper, values: &mut HashMap<
         };
     }
 
-    if let Some(usage) = wddm_gpu_usage() {
+    if let Some(usage) = wddm_usage {
         values.insert(
             "gpu0.usage".to_owned(),
             SensorValue::new("gpu0.usage", Some(usage), format!("{usage:.0}%")),

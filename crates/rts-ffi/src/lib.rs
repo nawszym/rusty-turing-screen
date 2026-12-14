@@ -1176,6 +1176,7 @@ pub extern "C" fn rts_deploy(
             .ok_or_else(|| anyhow::anyhow!("screen not found on any COM port"))?;
         let screen = Screen::open(&device.port).map_err(anyhow::Error::msg)?;
         let native = rts_core::render::rotate_to_native(&frame).map_err(anyhow::Error::msg)?;
+        let bytes = native.len() * 2;
         screen
             .send_region(
                 0, 0,
@@ -1184,9 +1185,10 @@ pub extern "C" fn rts_deploy(
                 &native,
             )
             .map_err(anyhow::Error::msg)?;
+        runtime().seed_last_frame(native);
         Ok(json!({
             "port": device.port,
-            "bytes": native.len() * 2,
+            "bytes": bytes,
             "logical": format!("{}x{}", frame.width, frame.height),
             "native": format!("{}x{}", rts_core::DISPLAY_WIDTH, rts_core::DISPLAY_HEIGHT),
         }))
@@ -1216,10 +1218,12 @@ pub extern "C" fn rts_deploy_dynamic(
             .ok_or_else(|| anyhow::anyhow!("screen not found on any COM port"))?;
         let screen = Screen::open(&device.port).map_err(anyhow::Error::msg)?;
         let native = rts_core::render::rotate_to_native(&frame).map_err(anyhow::Error::msg)?;
+        let bytes = native.len() * 2;
         screen.send_region(
             0, 0, rts_core::DISPLAY_WIDTH as u16, rts_core::DISPLAY_HEIGHT as u16, &native,
         ).map_err(anyhow::Error::msg)?;
-        Ok(json!({ "port": device.port, "bytes": native.len() * 2, "page": page.max(0) }))
+        runtime().seed_last_frame(native);
+        Ok(json!({ "port": device.port, "bytes": bytes, "page": page.max(0) }))
     })();
     respond(result)
 }

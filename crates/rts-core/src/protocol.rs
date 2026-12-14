@@ -93,6 +93,9 @@ pub fn rgb565(red: u8, green: u8, blue: u8) -> u16 {
 enum JobKind {
     Command([u8; 6]),
     Data(Vec<u8>),
+    /// One command header + its full RGB565 pixel payload, streamed in
+    /// `CHUNK_BYTES` chunks inside the writer thread without per-chunk channels.
+    Bitmap { header: [u8; 6], pixels: Vec<u16> },
 }
 
 struct Job {
@@ -120,6 +123,7 @@ fn writer_loop(port: String, rx: Receiver<Job>) {
     };
 
     let mut last_data: Option<Instant> = None;
+    let mut chunk_buf = [0u8; CHUNK_BYTES];
     while let Ok(job) = rx.recv() {
         let result = match job.kind {
             JobKind::Command(bytes) => {
@@ -138,6 +142,33 @@ fn writer_loop(port: String, rx: Receiver<Job>) {
                 }
                 Err(error) => Err(error.to_string()),
             },
+            JobKind::Bitmap { header, pixels } => {
+                if let Some(time) = last_data {
+                    let elapsed = time.elapsed();
+                    if elapsed < COOLDOWN {
+                        thread::sleep(COOLDOWN - elapsed);
+                    }
+                }
+                let mut write_result = serial.write_all(&header).map_err(|error| error.to_string());
+                if write_result.is_ok() {
+                    for chunk in pixels.chunks(CHUNK_PIXELS) {
+                        let byte_len = chunk.len() * 2;
+                        for (i, &pixel) in chunk.iter().enumerate() {
+                            let le = pixel.to_le_bytes();
+                            chunk_buf[i * 2] = le[0];
+                            chunk_buf[i * 2 + 1] = le[1];
+                        }
+                        if let Err(error) = serial.write_all(&chunk_buf[..byte_len]) {
+                            write_result = Err(error.to_string());
+                            break;
+                        }
+                    }
+                    if write_result.is_ok() {
+                        last_data = Some(Instant::now());
+                    }
+                }
+                write_result
+            }
         };
         let _ = job.ack.send(result);
     }
@@ -225,16 +256,11 @@ impl Screen {
         let y1 = y.saturating_add(height - 1);
 
         let _guard = self.gate.lock().map_err(|_| "writer gate poisoned".to_owned())?;
-        self.submit(JobKind::Command(encode_command(x, y, x1, y1, Command::DisplayBitmap)))?;
-
-        for chunk in pixels[..expected].chunks(CHUNK_PIXELS) {
-            let mut bytes = Vec::with_capacity(chunk.len() * 2);
-            for pixel in chunk {
-                bytes.extend_from_slice(&pixel.to_le_bytes());
-            }
-            self.submit(JobKind::Data(bytes))?;
-        }
-        Ok(())
+        let header = encode_command(x, y, x1, y1, Command::DisplayBitmap);
+        self.submit(JobKind::Bitmap {
+            header,
+            pixels: pixels[..expected].to_vec(),
+        })
     }
 }
 

@@ -69,6 +69,9 @@ pub struct StreamerStatus {
 pub struct PresenceSnapshot {
     pub streamers: HashMap<StreamerKey, StreamerStatus>,
     pub updated_ms: u64,
+    /// When a NOTIFICATIONS alert is active, identifies the exact streamer
+    /// that triggered it so multi-streamer widgets show the right person.
+    pub active_alert: Option<StreamerRef>,
 }
 
 impl PresenceSnapshot {
@@ -325,6 +328,7 @@ pub fn snapshot() -> PresenceSnapshot {
     PresenceSnapshot {
         streamers,
         updated_ms: cache.twitch.updated_ms.max(cache.kick.updated_ms),
+        active_alert: None,
     }
 }
 
@@ -486,23 +490,23 @@ fn poll_platform(inner: &Arc<Inner>, platform: Platform) -> Result<(), String> {
         ));
     }
     let agent = http_agent();
-    let mut token = token_for(inner, platform, &agent, &client_id, &secret)?;
+    let mut token = token_for(inner, platform, agent, &client_id, &secret)?;
     if targets.is_empty() {
         return Ok(());
     }
     let provider = provider(platform);
-    let data = match provider.fetch_presence(&agent, &token, &client_id, &targets) {
+    let data = match provider.fetch_presence(agent, &token, &client_id, &targets) {
         Ok(data) => data,
         Err(error) if is_auth_error(&error) => {
             // An expired or revoked token must not keep the widgets red until
             // the next interval; fetch a fresh one and retry once.
             clear_token(inner, platform);
-            token = token_for(inner, platform, &agent, &client_id, &secret)?;
-            provider.fetch_presence(&agent, &token, &client_id, &targets)?
+            token = token_for(inner, platform, agent, &client_id, &secret)?;
+            provider.fetch_presence(agent, &token, &client_id, &targets)?
         }
         Err(error) => return Err(error),
     };
-    update_cache(inner, platform, &targets, &data, cache_dir.as_deref(), &agent);
+    update_cache(inner, platform, &targets, &data, cache_dir.as_deref(), agent);
     Ok(())
 }
 
@@ -806,17 +810,20 @@ impl Provider for KickProvider {
     }
 }
 
-fn http_agent() -> ureq::Agent {
-    let mut builder = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(5))
-        .timeout(Duration::from_secs(12))
-        .user_agent("RustyTuringScreen/1.2.0 (+https://github.com/nawszym/rusty-turing-screen)");
-    // ureq never installs native-tls on its own; without an explicit connector
-    // every HTTPS request fails with "no TLS backend is configured".
-    if let Ok(tls) = native_tls::TlsConnector::new() {
-        builder = builder.tls_connector(Arc::new(tls));
-    }
-    builder.build()
+fn http_agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        let mut builder = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(5))
+            .timeout(Duration::from_secs(12))
+            .user_agent("RustyTuringScreen/1.3.0 (+https://github.com/nawszym/rusty-turing-screen)");
+        // ureq never installs native-tls on its own; without an explicit connector
+        // every HTTPS request fails with "no TLS backend is configured".
+        if let Ok(tls) = native_tls::TlsConnector::new() {
+            builder = builder.tls_connector(Arc::new(tls));
+        }
+        builder.build()
+    })
 }
 
 fn helix_get(

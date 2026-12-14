@@ -151,7 +151,7 @@ Selecting an asset in the inspector references it by file name. Deploy copies th
 - Windows 11 (Windows 10 19041+ also works)
 - Rust (stable) and .NET 8 SDK to build
 - Windows App SDK 2.7.0 (restored by NuGet)
-- The published 1.2 release is self-contained: it includes the .NET 8 and Windows App SDK runtimes, and `rts_ffi.dll` links the C runtime statically - no separate VC++ Redistributable needed
+- The published 1.3 release is self-contained: it includes the .NET 8 and Windows App SDK runtimes, and `rts_ffi.dll` links the C runtime statically - no separate VC++ Redistributable needed
 
 ### Build and run
 
@@ -196,7 +196,7 @@ Windows session shutdown and `ProcessExit` use the same screen-off path, with a 
 
 ## Verification
 
-1. `cargo test --workspace` - 88 core + 3 FFI tests, no warnings.
+1. `cargo test --workspace` - 91 core + 3 FFI tests, no warnings.
 2. `dotnet build .\native\RustyTuringScreen\RustyTuringScreen.csproj` - 0 errors, 0 warnings.
 3. `cargo run -p rts-cli -- sensors` - compare `cpu.usage` and `ram.used_pct` with Task Manager, and `gpu0.usage` with the busiest WDDM GPU engine.
 4. Use `test-pattern` on the physical COM3 panel before changing protocol code.

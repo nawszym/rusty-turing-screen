@@ -53,9 +53,15 @@ public sealed partial class StreamerEditor : UserControl
     public StreamerEditor()
     {
         InitializeComponent();
+        RefreshLocalization();
+    }
+
+    public void RefreshLocalization()
+    {
         LoginsLabel.Text = LocalizationService.Get("StreamersLoginsLabel");
         AddStreamerText.Text = LocalizationService.Get("StreamersAddStreamer");
-        LoginsHint.Text = LocalizationService.Get("StreamersLoginsHint");
+        LoginsHint.Text = LocalizationService.Format("StreamersLoginsHint",
+            _notifications ? 8 : 4);
         LayoutLabel.Text = LocalizationService.Get("StreamersLayoutLabel");
         TemplateLabel.Text = LocalizationService.Get("StreamersTemplateLabel");
         TemplateHint.Text = LocalizationService.Get("StreamersTemplateHint");
@@ -64,6 +70,31 @@ public sealed partial class StreamerEditor : UserControl
         DurationLabel.Text = LocalizationService.Get("StreamersDurationLabel");
         ColourLabel.Text = LocalizationService.Get("Color");
         HintText.Text = LocalizationService.Get("StreamersHint");
+        foreach (var row in _rows)
+        {
+            row.Login.PlaceholderText = LocalizationService.Get("StreamersLoginPlaceholder");
+            row.Kick.Content = LocalizationService.Get("StreamersKick");
+        }
+    }
+
+    /// <summary>Reloads the font list after fonts are added or removed in Assets.</summary>
+    public void RefreshFonts()
+    {
+        var wasLoading = _loading;
+        _loading = true;
+        try
+        {
+            var selectedFile = (FontCombo.SelectedItem as FontChoice)?.File ?? "";
+            FontCombo.ItemsSource = null;
+            EnsureFonts();
+            FontCombo.SelectedItem = FontCombo.Items.OfType<FontChoice>()
+                .FirstOrDefault(choice => choice.File == selectedFile)
+                ?? FontCombo.Items.OfType<FontChoice>().FirstOrDefault();
+        }
+        finally
+        {
+            _loading = wasLoading;
+        }
     }
 
     /// <summary>Fills every field from the selected element. Never raises a patch.</summary>

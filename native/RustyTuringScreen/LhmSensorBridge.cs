@@ -12,26 +12,34 @@ namespace RustyTuringScreen;
 /// </summary>
 internal sealed class LhmSensorBridge : IDisposable
 {
-    private readonly Timer _timer;
+    private static readonly string[] PreferredPrefixes =
+        { "Core Average", "CPU Package", "Tctl", "Core (Tctl", "Core Max" };
+
+    private readonly Timer? _timer;
     private Computer? _computer;
     private int _busy;
+    private bool _disposed;
 
     public static bool IsElevated { get; } = new WindowsPrincipal(
         WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator);
 
-    public LhmSensorBridge() => _timer = new Timer(_ => Poll(), null, 0, 1000);
+    public LhmSensorBridge()
+    {
+        // Without elevation LHM cannot read CPU temperature; clear once and
+        // never wake a background timer.
+        if (!IsElevated)
+        {
+            Clear();
+            return;
+        }
+        _timer = new Timer(_ => Poll(), null, 0, 1000);
+    }
 
     private void Poll()
     {
-        if (Interlocked.Exchange(ref _busy, 1) != 0) return;
+        if (_disposed || Interlocked.Exchange(ref _busy, 1) != 0) return;
         try
         {
-            if (!IsElevated)
-            {
-                Clear();
-                return;
-            }
-
             _computer ??= CreateComputer();
             if (_computer is null)
             {
@@ -39,7 +47,7 @@ internal sealed class LhmSensorBridge : IDisposable
                 return;
             }
 
-            var values = new List<SensorOverride>();
+            SensorOverride? reading = null;
             foreach (var hardware in _computer.Hardware)
             {
                 if (hardware.HardwareType != HardwareType.Cpu) continue;
@@ -47,11 +55,15 @@ internal sealed class LhmSensorBridge : IDisposable
                 var temperature = PickTemperature(hardware);
                 if (temperature is not null)
                 {
-                    values.Add(new SensorOverride(
-                        "cpu.temp", temperature, $"{temperature:0}°C", true));
+                    reading = new SensorOverride(
+                        "cpu.temp", temperature, $"{temperature:0}°C", true);
+                    break;
                 }
             }
-            Push(values);
+            if (reading is not null)
+                Push(reading);
+            else
+                Clear();
         }
         catch
         {
@@ -67,34 +79,53 @@ internal sealed class LhmSensorBridge : IDisposable
 
     private static Computer? CreateComputer()
     {
-        var computer = new Computer { IsCpuEnabled = true, IsGpuEnabled = true };
+        // Only CPU is needed; GPU metrics come from ADLX in Rust.
+        var computer = new Computer { IsCpuEnabled = true };
         computer.Open();
         return computer;
     }
 
     private static double? PickTemperature(IHardware hardware)
     {
-        var sensors = hardware.Sensors
-            .Where(sensor => sensor.SensorType == SensorType.Temperature
-                && sensor.Value is float value && !float.IsNaN(value))
-            .ToList();
-        double? First(params string[] prefixes) => sensors
-            .FirstOrDefault(sensor => prefixes.Any(prefix =>
-                sensor.Name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)))?.Value;
+        double? fallbackCore = null;
+        foreach (var sensor in hardware.Sensors)
+        {
+            if (sensor.SensorType != SensorType.Temperature
+                || sensor.Value is not float value
+                || float.IsNaN(value))
+            {
+                continue;
+            }
 
-        // Prefer the package/package-like reading; Tctl/Tdie is the typical
-        // AMD Ryzen value. Any "Core..." sensor is the last resort.
-        return First("Core Average", "CPU Package", "Tctl", "Core (Tctl", "Core Max")
-            ?? First("Core");
+            foreach (var prefix in PreferredPrefixes)
+            {
+                if (sensor.Name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                    return value;
+            }
+
+            if (fallbackCore is null
+                && sensor.Name.StartsWith("Core", StringComparison.OrdinalIgnoreCase))
+            {
+                fallbackCore = value;
+            }
+        }
+        return fallbackCore;
     }
 
-    private static void Push(List<SensorOverride> values)
-        => RustNative.SensorsOverride(JsonSerializer.Serialize(values), out _);
+    private static void Push(SensorOverride value)
+        => RustNative.SensorsOverride(
+            JsonSerializer.Serialize(new[] { value }), out _);
 
     private static void Clear()
         => RustNative.SensorsOverride("[]", out _);
 
-    public void Dispose() => _timer.Dispose();
+    public void Dispose()
+    {
+        _disposed = true;
+        _timer?.Dispose();
+        try { _computer?.Close(); } catch { /* best effort */ }
+        _computer = null;
+    }
 
     private sealed record SensorOverride(string id, double? numeric, string display, bool available);
 }

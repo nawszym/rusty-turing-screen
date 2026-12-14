@@ -513,12 +513,16 @@ internal static class RustNative
             document.RootElement.GetProperty("y").GetUInt32());
     }
 
+    private static readonly JsonSerializerOptions CaseInsensitiveOptions = new()
+    {
+        PropertyNameCaseInsensitive = true,
+    };
+
     public static List<SupportedWidgetDto> SupportedWidgetsList(out string? error)
     {
         var raw = Call(SupportedWidgets, out error);
         if (raw is null) return new List<SupportedWidgetDto>();
-        var options = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
-        return JsonSerializer.Deserialize<List<SupportedWidgetDto>>(raw, options)
+        return JsonSerializer.Deserialize<List<SupportedWidgetDto>>(raw, CaseInsensitiveOptions)
                ?? new List<SupportedWidgetDto>();
     }
 
@@ -527,8 +531,7 @@ internal static class RustNative
     {
         var raw = Call(DynamicKinds, out error);
         if (raw is null) return new List<SupportedWidgetDto>();
-        var options = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
-        return JsonSerializer.Deserialize<List<SupportedWidgetDto>>(raw, options)
+        return JsonSerializer.Deserialize<List<SupportedWidgetDto>>(raw, CaseInsensitiveOptions)
                ?? new List<SupportedWidgetDto>();
     }
 
@@ -546,29 +549,33 @@ internal static class RustNative
     public static string? SetElement(string json, string id, string patch, out string? error)
     {
         var raw = Call(() => SetElement(json, id, patch), out error);
-        return raw is null ? null : JsonDocument.Parse(raw).RootElement
-            .GetProperty("project").GetString();
+        if (raw is null) return null;
+        using var document = JsonDocument.Parse(raw);
+        return document.RootElement.GetProperty("project").GetString();
     }
 
     public static string? RemoveElement(string json, string id, out string? error)
     {
         var raw = Call(() => RemoveElement(json, id), out error);
-        return raw is null ? null : JsonDocument.Parse(raw).RootElement
-            .GetProperty("project").GetString();
+        if (raw is null) return null;
+        using var document = JsonDocument.Parse(raw);
+        return document.RootElement.GetProperty("project").GetString();
     }
 
     public static string? SetVisibility(string json, string id, bool visible, out string? error)
     {
         var raw = Call(() => SetVisibility(json, id, visible), out error);
-        return raw is null ? null : JsonDocument.Parse(raw).RootElement
-            .GetProperty("project").GetString();
+        if (raw is null) return null;
+        using var document = JsonDocument.Parse(raw);
+        return document.RootElement.GetProperty("project").GetString();
     }
 
     public static string? MoveLayer(string json, string id, int delta, out string? error)
     {
         var raw = Call(() => MoveLayer(json, id, delta), out error);
-        return raw is null ? null : JsonDocument.Parse(raw).RootElement
-            .GetProperty("project").GetString();
+        if (raw is null) return null;
+        using var document = JsonDocument.Parse(raw);
+        return document.RootElement.GetProperty("project").GetString();
     }
 
     public static string? FrameGeometry(string input, out string? error)

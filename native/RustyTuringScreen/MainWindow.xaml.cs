@@ -50,17 +50,57 @@ public sealed class DeploymentManifest
 
 public sealed class ProjectTile : System.ComponentModel.INotifyPropertyChanged
 {
+    private static readonly SolidColorBrush DeployedBorderBrush =
+        new(Color.FromArgb(170, 56, 200, 96));
+    private static readonly SolidColorBrush DefaultBorderBrush =
+        new(Color.FromArgb(40, 255, 255, 255));
+    private static readonly SolidColorBrush DeployedBadgeBg =
+        new(Color.FromArgb(230, 20, 88, 44));
+    private static readonly SolidColorBrush DeployedBadgeFg =
+        new(Color.FromArgb(255, 130, 240, 160));
+    private static readonly SolidColorBrush BundledBadgeBg =
+        new(Color.FromArgb(230, 43, 58, 85));
+    private static readonly SolidColorBrush BundledBadgeFg =
+        new(Color.FromArgb(255, 156, 198, 255));
+
     public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
 
     private ImageSource? _previewSource;
     private bool _isDeployed;
     private bool _isDeploying;
+    private string _orientationText = "";
 
     public string Name { get; set; } = "";
     public string Folder { get; set; } = "";
     public string File { get; set; } = "";
     public Visibility BadgeVisibility { get; set; } = Visibility.Collapsed;
     public string BadgeText { get; set; } = "";
+    public string DeployLabel { get; set; } = "Deploy";
+    public string EditLabel { get; set; } = "Edit";
+
+    public Brush CardBorderBrush => _isDeployed ? DeployedBorderBrush : DefaultBorderBrush;
+    public Brush BadgeBackground => _isDeployed ? DeployedBadgeBg : BundledBadgeBg;
+    public Brush BadgeForeground => _isDeployed ? DeployedBadgeFg : BundledBadgeFg;
+
+    public string OrientationText
+    {
+        get => _orientationText;
+        set
+        {
+            if (_orientationText == value) return;
+            _orientationText = value;
+            PropertyChanged?.Invoke(this,
+                new System.ComponentModel.PropertyChangedEventArgs(nameof(OrientationText)));
+            PropertyChanged?.Invoke(this,
+                new System.ComponentModel.PropertyChangedEventArgs(nameof(OrientationVisibility)));
+        }
+    }
+
+    public Visibility OrientationVisibility =>
+        string.IsNullOrEmpty(_orientationText) ? Visibility.Collapsed : Visibility.Visible;
+
+    public Visibility PlaceholderVisibility =>
+        _previewSource is null ? Visibility.Visible : Visibility.Collapsed;
 
     public bool IsDeployed
     {
@@ -95,6 +135,8 @@ public sealed class ProjectTile : System.ComponentModel.INotifyPropertyChanged
             _previewSource = value;
             PropertyChanged?.Invoke(this,
                 new System.ComponentModel.PropertyChangedEventArgs(nameof(PreviewSource)));
+            PropertyChanged?.Invoke(this,
+                new System.ComponentModel.PropertyChangedEventArgs(nameof(PlaceholderVisibility)));
         }
     }
 
@@ -112,11 +154,32 @@ public sealed class FontAssetView
     public string RemoveText { get; set; } = "";
 }
 
-public sealed class ImageAssetView
+public sealed class ImageAssetView : System.ComponentModel.INotifyPropertyChanged
 {
+    public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
+
+    private ImageSource? _thumbnail;
+
     public string File { get; set; } = "";
     public string Size { get; set; } = "";
     public string RemoveText { get; set; } = "";
+
+    public ImageSource? Thumbnail
+    {
+        get => _thumbnail;
+        set
+        {
+            if (ReferenceEquals(_thumbnail, value)) return;
+            _thumbnail = value;
+            PropertyChanged?.Invoke(this,
+                new System.ComponentModel.PropertyChangedEventArgs(nameof(Thumbnail)));
+            PropertyChanged?.Invoke(this,
+                new System.ComponentModel.PropertyChangedEventArgs(nameof(PlaceholderVisibility)));
+        }
+    }
+
+    public Visibility PlaceholderVisibility =>
+        _thumbnail is null ? Visibility.Visible : Visibility.Collapsed;
 }
 
 /// <summary>One row in the editor's right-side layers panel (topmost layer first).</summary>
@@ -284,6 +347,7 @@ public sealed partial class MainWindow : Window
     private readonly DispatcherTimer _dynamicUiTimer;
     private readonly DispatcherTimer _dynamicRenderTimer;
     private bool _dynamicInspectorPending = true;
+    private bool _pendingDynamicDragPreview;
     private bool _loadingDynamic;
     private bool _suppressDynamicMode;
     private bool _refreshingDynamicList;
@@ -307,6 +371,15 @@ public sealed partial class MainWindow : Window
     private byte[]? _previewBuffer;
     private readonly DispatcherTimer _renderTimer;
     private string? _pendingPreviewJson;
+    private bool _pendingDragPreview;
+
+    private const int MaxUndoSteps = 40;
+    private readonly List<(string Project, string Dynamic)> _undoStack = new();
+    private readonly List<(string Project, string Dynamic)> _redoStack = new();
+    private long _lastUndoTick;
+    private bool _applyingHistory;
+    private bool _loadingBgColor;
+    private readonly DispatcherTimer _statusAutoCloseTimer;
     private readonly List<WidgetCatalogGroup> _widgetGroups = new();
     private readonly List<FontChoice> _fontChoices = new();
     private readonly List<ImageAssetDto> _images = new();
@@ -339,10 +412,17 @@ public sealed partial class MainWindow : Window
         _dispatcher = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread()
             ?? throw new InvalidOperationException("No UI DispatcherQueue on this thread.");
         _renderTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
+        _statusAutoCloseTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(3500) };
+        _statusAutoCloseTimer.Tick += (_, _) =>
+        {
+            _statusAutoCloseTimer.Stop();
+            StatusInfoBar.IsOpen = false;
+        };
         _renderTimer.Tick += (_, _) =>
         {
             _renderTimer.Stop();
-            var pending = _pendingPreviewJson;
+            var pending = _pendingDragPreview ? PreviewJsonWithDrag() : _pendingPreviewJson;
+            _pendingDragPreview = false;
             _pendingPreviewJson = null;
             RefreshRenderImage(pending);
         };
@@ -356,6 +436,12 @@ public sealed partial class MainWindow : Window
         {
             _dynamicRenderTimer.Stop();
             if (!HasDynamic || _currentView != "dynamic") return;
+            if (_pendingDynamicDragPreview)
+            {
+                _pendingDynamicDragPreview = false;
+                RefreshDynamicRender(PreviewDynamicJsonWithDrag());
+                return;
+            }
             var rebuildList = _dynamicInspectorPending;
             _dynamicInspectorPending = false;
             RefreshDynamicInspector(rebuildList);
@@ -364,6 +450,7 @@ public sealed partial class MainWindow : Window
         };
 
         RootGrid.DataContext = App.Localization;
+        RootGrid.KeyDown += RootGrid_KeyDown;
         NewProjectDialog.DataContext = App.Localization;
         LanguageCombo.ItemsSource = LocalizationService.Languages;
         LanguageCombo.SelectedItem = LocalizationService.Current;
@@ -372,8 +459,10 @@ public sealed partial class MainWindow : Window
         PreviewGridToggle.IsChecked = false;
         RefreshToggleVisuals(PreviewGridToggle);
         ProjectsFolderBox.Text = AppPaths.ProjectsDirectory;
-        StartWithWindowsCheck.IsChecked = AppSettingsStore.StartWithWindows;
-        BacklightOffCheck.IsChecked = AppSettingsStore.BacklightOffOnExit;
+        StartWithWindowsToggle.IsOn = AppSettingsStore.StartWithWindows;
+        BacklightOffToggle.IsOn = AppSettingsStore.BacklightOffOnExit;
+        LhmElevatedBadge.Visibility = LhmSensorBridge.IsElevated
+            ? Visibility.Visible : Visibility.Collapsed;
         var interval = AppSettingsStore.LiveIntervalMs.ToString(CultureInfo.InvariantCulture);
         LiveIntervalCombo.SelectedItem = LiveIntervalCombo.Items
             .OfType<ComboBoxItem>().FirstOrDefault(item => item.Tag?.ToString() == interval);
@@ -419,9 +508,16 @@ public sealed partial class MainWindow : Window
         titleBar.ButtonForegroundColor = Color.FromArgb(255, 255, 255, 255);
 
         var version = RustNative.Version(out var error);
-        HomeVersionText.Text = version is null
-            ? $"Version unavailable: {error}"
-            : $"Rusty Turing Screen {JsonDocument.Parse(version).RootElement.GetProperty("version").GetString()}";
+        if (version is null)
+        {
+            HomeVersionText.Text = $"Version unavailable: {error}";
+        }
+        else
+        {
+            using var versionDoc = JsonDocument.Parse(version);
+            HomeVersionText.Text =
+                $"Rusty Turing Screen {versionDoc.RootElement.GetProperty("version").GetString()}";
+        }
 
         _initialized = true;
         ApplyStreamerSettings();
@@ -481,11 +577,22 @@ public sealed partial class MainWindow : Window
     }
 
     public void HideToTray()
-        => AppWindow.Hide();
+    {
+        _renderTimer.Stop();
+        _dynamicRenderTimer.Stop();
+        _dynamicUiTimer.Stop();
+        if (_trayStatusTimer is not null)
+            _trayStatusTimer.Interval = TimeSpan.FromSeconds(15);
+        AppWindow.Hide();
+    }
 
     public void ShowWindow()
         => _dispatcher.TryEnqueue(() =>
         {
+            if (_trayStatusTimer is not null)
+                _trayStatusTimer.Interval = TimeSpan.FromSeconds(5);
+            if (_currentView == "dynamic" && HasDynamic && !_dynamicUiTimer.IsEnabled)
+                _dynamicUiTimer.Start();
             AppWindow.Show();
             Activate();
         });
@@ -581,6 +688,13 @@ public sealed partial class MainWindow : Window
         _tray.SetActiveProject(text);
     }
 
+    private static readonly SolidColorBrush StatusDotDisconnected =
+        new(Color.FromArgb(255, 122, 122, 134));
+    private static readonly SolidColorBrush StatusDotPaused =
+        new(Color.FromArgb(255, 255, 185, 0));
+    private static readonly SolidColorBrush StatusDotLive =
+        new(Color.FromArgb(255, 56, 200, 96));
+
     private void UpdateTrayStatus()
     {
         if (_tray is null) return;
@@ -588,11 +702,14 @@ public sealed partial class MainWindow : Window
         var mode = LocalizationService.Get("TrayLive");
         var port = " - ";
         var brightness = "";
+        var connected = false;
+        var currentMode = "running";
+        string? device = null;
         if (raw is not null)
         {
             using var document = JsonDocument.Parse(raw);
             var root = document.RootElement;
-            var currentMode = root.GetProperty("mode").GetString() ?? "running";
+            currentMode = root.GetProperty("mode").GetString() ?? "running";
             _trayMode = currentMode;
             mode = currentMode switch
             {
@@ -600,8 +717,8 @@ public sealed partial class MainWindow : Window
                 "stopped" => LocalizationService.Get("TrayStopped"),
                 _ => LocalizationService.Get("TrayLive"),
             };
-            var connected = root.GetProperty("connected").GetBoolean();
-            var device = connected ? root.GetProperty("port").GetString() : null;
+            connected = root.GetProperty("connected").GetBoolean();
+            device = connected ? root.GetProperty("port").GetString() : null;
             port = connected ? $" - {device}" : $" - {LocalizationService.Get("TrayNoScreen")}";
             if (root.TryGetProperty("brightness_choice", out var choice))
             {
@@ -615,13 +732,24 @@ public sealed partial class MainWindow : Window
                 brightness += " (!)";
         }
         _tray.SetTooltip($"Rusty Turing Screen: {mode}{port}{brightness}");
+
+        // Mirror live hardware status in the bottom status pill.
+        PanelStatusDot.Fill = !connected
+            ? StatusDotDisconnected
+            : currentMode == "paused" ? StatusDotPaused : StatusDotLive;
+        PanelStatusText.Text = connected
+            ? $"{device} · {mode}"
+            : LocalizationService.Get("TrayNoScreen");
     }
 
     private void ShowStatus(string message, InfoBarSeverity severity = InfoBarSeverity.Success)
     {
+        _statusAutoCloseTimer.Stop();
         StatusInfoBar.Severity = severity;
         StatusInfoBar.Message = message;
         StatusInfoBar.IsOpen = true;
+        if (severity is InfoBarSeverity.Success or InfoBarSeverity.Informational)
+            _statusAutoCloseTimer.Start();
     }
 
     private static string FormatOpened(long millis)
@@ -667,11 +795,17 @@ public sealed partial class MainWindow : Window
         _selectedRecent = null;
     }
 
+    private int _galleryLoadVersion;
+
     private async void RefreshProjectGallery()
     {
+        var loadVersion = ++_galleryLoadVersion;
         var projects = RustNative.ProjectsList(AppPaths.ProjectsDirectory, out var error);
         if (error is not null) ShowStatus(error, InfoBarSeverity.Error);
         _activeDeployedFolder = LoadManifest()?.ProjectFolder;
+
+        var deployLabel = LocalizationService.Get("Deploy");
+        var editLabel = LocalizationService.Get("Edit");
 
         _projectTiles.Clear();
         foreach (var project in projects)
@@ -691,31 +825,104 @@ public sealed partial class MainWindow : Window
                 BadgeText = badge,
                 BadgeVisibility = badge.Length == 0
                     ? Visibility.Collapsed : Visibility.Visible,
+                DeployLabel = deployLabel,
+                EditLabel = editLabel,
                 IsDeployed = isDeployed,
                 IsDeploying = _deployInProgress && isDeployed,
             });
         }
         ProjectsGrid.ItemsSource = _projectTiles;
-        GalleryEmptyText.Visibility = _projectTiles.Count == 0
+        GalleryEmptyState.Visibility = _projectTiles.Count == 0
             ? Visibility.Visible : Visibility.Collapsed;
         ProjectsGrid.Visibility = _projectTiles.Count == 0
             ? Visibility.Collapsed : Visibility.Visible;
+        GalleryCountText.Text = _projectTiles.Count.ToString(CultureInfo.InvariantCulture);
+        GalleryCountBadge.Visibility = _projectTiles.Count > 0
+            ? Visibility.Visible : Visibility.Collapsed;
 
-        // Future preview.png files (landscape or portrait) are shown in the
-        // large tile preview area. Missing previews keep the placeholder icon.
-        foreach (var tile in _projectTiles.ToList())
+        // Render live thumbnails sequentially with one reusable scratch buffer
+        // on a background thread so Home opens instantly and stays low-RAM.
+        var snapshot = _projectTiles.ToList();
+        var assetsDir = _assetsDir;
+        var scratch = new byte[480 * 320 * 4];
+        foreach (var tile in snapshot)
         {
+            if (loadVersion != _galleryLoadVersion) return;
             var folder = Path.GetDirectoryName(tile.File);
             if (string.IsNullOrEmpty(folder)) continue;
-            var preview = Path.Combine(folder, "preview.png");
-            if (!File.Exists(preview)) continue;
+
+            var rendered = await Task.Run<(bool Ok, int W, int H, string Orientation, string? PreviewPng)>(() =>
+            {
+                var orientation = "";
+                int w = 320, h = 480;
+                try
+                {
+                    var projectJson = File.ReadAllText(tile.File);
+                    var hasDynamic = false;
+                    using (var doc = JsonDocument.Parse(projectJson))
+                    {
+                        var isLandscape = doc.RootElement.TryGetProperty("orientation", out var orient)
+                            && string.Equals(orient.GetString(), "landscape", StringComparison.OrdinalIgnoreCase);
+                        w = isLandscape ? 480 : 320;
+                        h = isLandscape ? 320 : 480;
+                        orientation = isLandscape ? "480×320" : "320×480";
+                        if (doc.RootElement.TryGetProperty("elements", out var elements)
+                            && elements.ValueKind == JsonValueKind.Array)
+                        {
+                            hasDynamic = elements.EnumerateArray().Any(el =>
+                                el.TryGetProperty("type", out var t)
+                                && t.ValueKind == JsonValueKind.String
+                                && t.GetString() == "dynamic");
+                        }
+                    }
+
+                    var previewPng = Path.Combine(folder, "preview.png");
+                    if (File.Exists(previewPng))
+                        return (true, w, h, orientation, previewPng);
+
+                    bool ok;
+                    if (hasDynamic)
+                    {
+                        var dynFile = Path.Combine(folder, "dynamic.json");
+                        var dynJson = File.Exists(dynFile) ? File.ReadAllText(dynFile) : "{}";
+                        ok = RustNative.RenderBgraDynamic(projectJson, dynJson, 0, assetsDir, scratch, out _);
+                    }
+                    else
+                    {
+                        ok = RustNative.RenderBgra(projectJson, assetsDir, scratch, out _);
+                    }
+                    return (ok, w, h, orientation, null);
+                }
+                catch
+                {
+                    return (false, w, h, orientation, null);
+                }
+            });
+
+            if (loadVersion != _galleryLoadVersion) return;
+            if (!string.IsNullOrEmpty(rendered.Orientation))
+                tile.OrientationText = rendered.Orientation;
+            if (!rendered.Ok) continue;
+
             try
             {
-                var file = await StorageFile.GetFileFromPathAsync(preview);
-                using var stream = await file.OpenAsync(FileAccessMode.Read);
-                var bitmap = new BitmapImage();
-                await bitmap.SetSourceAsync(stream);
-                tile.PreviewSource = bitmap;
+                if (rendered.PreviewPng is not null)
+                {
+                    var file = await StorageFile.GetFileFromPathAsync(rendered.PreviewPng);
+                    using var stream = await file.OpenAsync(FileAccessMode.Read);
+                    var bitmap = new BitmapImage();
+                    await bitmap.SetSourceAsync(stream);
+                    tile.PreviewSource = bitmap;
+                }
+                else
+                {
+                    var bitmap = new WriteableBitmap(rendered.W, rendered.H);
+                    using var stream = bitmap.PixelBuffer.AsStream();
+                    stream.Seek(0, SeekOrigin.Begin);
+                    stream.Write(scratch, 0, rendered.W * rendered.H * 4);
+                    bitmap.Invalidate();
+                    tile.PreviewSource = bitmap;
+                }
             }
             catch
             {
@@ -732,9 +939,29 @@ public sealed partial class MainWindow : Window
         ShowStatus(LocalizationService.Get("GalleryRefreshed"));
     }
 
-    private void RecentList_ItemClick(object sender, ItemClickEventArgs e)
+    private async Task<bool> ConfirmDiscardUnsavedAsync()
     {
-        if (e.ClickedItem is RecentProjectView item) OpenProjectFile(item.File);
+        if (UnsavedDot.Visibility != Visibility.Visible || _projectFile is null) return true;
+        UnsavedChangesDialog.XamlRoot = RootGrid.XamlRoot;
+        var result = await UnsavedChangesDialog.ShowAsync();
+        if (result == ContentDialogResult.Primary)
+        {
+            SaveButton_Click(this, new RoutedEventArgs());
+            return UnsavedDot.Visibility != Visibility.Visible;
+        }
+        return result == ContentDialogResult.Secondary;
+    }
+
+    private async void RecentList_ItemClick(object sender, ItemClickEventArgs e)
+    {
+        if (e.ClickedItem is not RecentProjectView item) return;
+        if (string.Equals(item.File, _projectFile, StringComparison.OrdinalIgnoreCase))
+        {
+            ShowView("editor");
+            return;
+        }
+        if (!await ConfirmDiscardUnsavedAsync()) return;
+        OpenProjectFile(item.File);
     }
 
     private void RecentList_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -791,6 +1018,10 @@ public sealed partial class MainWindow : Window
             ?? Path.GetFileName(Path.GetDirectoryName(file)) ?? "Untitled";
         _projectFile = file;
         _projectJson = project.GetRawText();
+        _undoStack.Clear();
+        _redoStack.Clear();
+        UnsavedDot.Visibility = Visibility.Collapsed;
+        UpdateHistoryButtons();
         // Editor previews use one frozen snapshot: holding a widget must not
         // re-read live sensors or redraw charts from a changing history.
         RustNative.FreezeEditorSnapshot(out _);
@@ -818,6 +1049,7 @@ public sealed partial class MainWindow : Window
     private async void NewProject_Click(object sender, RoutedEventArgs e)
     {
         if (!_initialized) return;
+        if (!await ConfirmDiscardUnsavedAsync()) return;
         NewNameBox.Text = "";
         NewAuthorBox.Text = "";
         NewProjectDialog.XamlRoot = RootGrid.XamlRoot;
@@ -852,6 +1084,7 @@ public sealed partial class MainWindow : Window
     private async void OpenProject_Click(object sender, RoutedEventArgs e)
     {
         if (!_initialized) return;
+        if (!await ConfirmDiscardUnsavedAsync()) return;
 
         var picker = new FileOpenPicker();
         picker.FileTypeFilter.Add(".json");
@@ -885,6 +1118,10 @@ public sealed partial class MainWindow : Window
         {
             ShowStatus(dynamicError ?? "Cannot save the DYNAMIC widget.", InfoBarSeverity.Error);
             return;
+        }
+        if (saved is not null)
+        {
+            UnsavedDot.Visibility = Visibility.Collapsed;
         }
         ShowStatus(saved is null
             ? error ?? "Cannot save the project."
@@ -1011,8 +1248,11 @@ public sealed partial class MainWindow : Window
                 File.WriteAllText(AppPaths.DeployedProjectFile, projectJson);
                 var deployedDynamic = Path.Combine(directory, "dynamic.json");
                 var hasDynamic = false;
+                string? orientation = null;
                 using (var parsed = JsonDocument.Parse(projectJson))
                 {
+                    if (parsed.RootElement.TryGetProperty("orientation", out var orientProp))
+                        orientation = orientProp.GetString();
                     if (parsed.RootElement.TryGetProperty("elements", out var elements)
                         && elements.ValueKind == JsonValueKind.Array)
                         hasDynamic = elements.EnumerateArray().Any(element =>
@@ -1042,9 +1282,7 @@ public sealed partial class MainWindow : Window
                     ProjectFolder = projectFolder,
                     ProjectFile = projectFile,
                     DeployedAt = DateTimeOffset.Now.ToString("O"),
-                    Orientation = JsonDocument.Parse(projectJson).RootElement
-                        .TryGetProperty("orientation", out var value)
-                            ? value.GetString() : null,
+                    Orientation = orientation,
                 };
                 File.WriteAllText(AppPaths.DeployedManifestFile,
                     JsonSerializer.Serialize(manifest, ManifestOptions));
@@ -1107,9 +1345,15 @@ public sealed partial class MainWindow : Window
         if (project is not null) await DeployProjectSnapshotAsync("gallery", project);
     }
 
-    private void ProjectEdit_Click(object sender, RoutedEventArgs e)
+    private async void ProjectEdit_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button { Tag: string file }) return;
+        if (string.Equals(file, _projectFile, StringComparison.OrdinalIgnoreCase))
+        {
+            ShowView("editor");
+            return;
+        }
+        if (!await ConfirmDiscardUnsavedAsync()) return;
         OpenProjectFile(file);
     }
 
@@ -1134,6 +1378,7 @@ public sealed partial class MainWindow : Window
 
     private void ShowView(string view)
     {
+        var wasDynamic = _currentView == "dynamic";
         _currentView = view;
         HomeView.Visibility = view == "home" ? Visibility.Visible : Visibility.Collapsed;
         EditorView.Visibility = view == "editor" ? Visibility.Visible : Visibility.Collapsed;
@@ -1163,11 +1408,10 @@ public sealed partial class MainWindow : Window
         {
             _dynamicUiTimer.Stop();
             _dynamicRenderTimer.Stop();
-            if (HasDynamic)
+            if (wasDynamic && HasDynamic)
             {
-                // Hand the edited configuration to the runtime only when the
-                // tab is left, then resume rotation.
-                RustNative.DynamicSetConfig(_dynamicJson, out _);
+                // Resume normal rotation of currently_deployed without pushing
+                // unsaved in-memory edits to the physical panel.
                 RustNative.DynamicSetEditing(false, out _);
             }
         }
@@ -1195,12 +1439,39 @@ public sealed partial class MainWindow : Window
     /// Sizes the empty canvas to the project orientation. The physical panel is
     /// always 320x480; landscape only changes the editor's visual canvas.
     /// </summary>
+    private void SyncCanvasBackgroundUi(string hex)
+    {
+        var color = ParseColor(hex, 255);
+        EditorBgSwatch.Background = new SolidColorBrush(color);
+        _loadingBgColor = true;
+        try { EditorBgColorPicker.Color = color; }
+        finally { _loadingBgColor = false; }
+    }
+
+    private void EditorBgColorPicker_ColorChanged(ColorPicker sender, ColorChangedEventArgs args)
+    {
+        if (!_initialized || _loadingBgColor || _projectFile is null) return;
+        var c = args.NewColor;
+        var hex = $"#{c.R:X2}{c.G:X2}{c.B:X2}";
+        EditorBgSwatch.Background = new SolidColorBrush(c);
+        var node = JsonNode.Parse(_projectJson);
+        if (node is not JsonObject root) return;
+        if (string.Equals(root["background"]?.ToString(), hex, StringComparison.OrdinalIgnoreCase))
+            return;
+        root["background"] = hex;
+        ApplyProject(root.ToJsonString());
+    }
+
     private void UpdateEditorCanvas()
     {
         using var document = JsonDocument.Parse(_projectJson);
         var orientation = document.RootElement.TryGetProperty("orientation", out var value)
             ? value.GetString() ?? "portrait"
             : "portrait";
+        var bgHex = document.RootElement.TryGetProperty("background", out var bgProp)
+            && bgProp.ValueKind == JsonValueKind.String
+                ? bgProp.GetString() ?? "#000000" : "#000000";
+        SyncCanvasBackgroundUi(bgHex);
         var landscape = orientation is "landscape" or "reverse_landscape";
 
         EditorCanvas.Width = landscape ? 480 : 320;
@@ -1297,8 +1568,64 @@ public sealed partial class MainWindow : Window
         _ => kind,
     };
 
-    private static string KindGlyph(string kind)
-        => kind is "image" or "images" ? "\uE8B7" : "\uE8B2";
+    private static string KindGlyph(string kind) => kind switch
+    {
+        "image" or "images" => "\uE91B",
+        "linegraph" => "\uE9D2",
+        "dynamic" => "\uE8AB",
+        "notifications" => "\uEA8F",
+        "is-live" => "\uE77B",
+        "text" => "\uE8D2",
+        _ => "\uE8B2",
+    };
+
+    private static string SmartLayerName(string kind, JsonElement props)
+    {
+        if (props.ValueKind != JsonValueKind.Object) return KindTitle(kind);
+        if (props.TryGetProperty("name", out var label)
+            && label.ValueKind == JsonValueKind.String
+            && !string.IsNullOrWhiteSpace(label.GetString()))
+            return label.GetString()!;
+
+        if (kind == "text"
+            && props.TryGetProperty("text", out var text)
+            && text.ValueKind == JsonValueKind.String
+            && !string.IsNullOrWhiteSpace(text.GetString()))
+            return text.GetString()!;
+
+        if (kind == "image"
+            && props.TryGetProperty("path", out var path)
+            && path.ValueKind == JsonValueKind.String
+            && !string.IsNullOrWhiteSpace(path.GetString()))
+            return path.GetString()!;
+
+        if (kind == "linegraph"
+            && props.TryGetProperty("bind", out var bind)
+            && bind.ValueKind == JsonValueKind.String
+            && !string.IsNullOrWhiteSpace(bind.GetString()))
+            return bind.GetString()!;
+
+        if (kind is "notifications" or "is-live"
+            && props.TryGetProperty("streamers", out var streamers)
+            && streamers.ValueKind == JsonValueKind.Array)
+        {
+            var logins = new List<string>();
+            foreach (var item in streamers.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.Object
+                    && item.TryGetProperty("login", out var login)
+                    && login.ValueKind == JsonValueKind.String
+                    && !string.IsNullOrWhiteSpace(login.GetString()))
+                {
+                    logins.Add(login.GetString()!);
+                }
+            }
+            if (logins.Count == 1) return logins[0];
+            if (logins.Count > 1) return $"{logins[0]} +{logins.Count - 1}";
+        }
+
+        return KindTitle(kind);
+    }
 
     /// <summary>
     /// Rebuilds the layers list from the in-memory project JSON. Rust stores
@@ -1328,18 +1655,7 @@ public sealed partial class MainWindow : Window
                     ? type.GetString() ?? "" : "";
                 var props = element.TryGetProperty("props", out var value)
                     && value.ValueKind == JsonValueKind.Object ? value : default;
-                var name = "";
-                if (props.ValueKind == JsonValueKind.Object)
-                {
-                    if (props.TryGetProperty("name", out var label)
-                        && label.ValueKind == JsonValueKind.String)
-                        name = label.GetString() ?? "";
-                    if (name.Length == 0 && kind == "text"
-                        && props.TryGetProperty("text", out var text)
-                        && text.ValueKind == JsonValueKind.String)
-                        name = text.GetString() ?? "";
-                }
-                if (name.Length == 0) name = KindTitle(kind);
+                var name = SmartLayerName(kind, props);
                 if (name.Length > 32) name = name[..32] + "…";
 
                 return new LayerRow
@@ -1536,8 +1852,8 @@ public sealed partial class MainWindow : Window
     private void EditorHitCanvas_PointerPressed(object sender, PointerRoutedEventArgs e)
     {
         if (!_initialized || sender is not FrameworkElement { Tag: string id }) return;
-        e.Handled = true;
-        SelectLayer(id);
+        // Single press+drag immediately selects and begins moving the widget.
+        OutlineCanvas_PointerPressed(sender, e);
     }
 
     private void EditorCanvas_PointerPressed(object sender, PointerRoutedEventArgs e)
@@ -1558,8 +1874,315 @@ public sealed partial class MainWindow : Window
         RefreshInspector();
     }
 
+    private void UpdateHistoryButtons()
+    {
+        var canUndo = _undoStack.Count > 0;
+        var canRedo = _redoStack.Count > 0;
+        if (EditorUndoButton is not null) EditorUndoButton.IsEnabled = canUndo;
+        if (EditorRedoButton is not null) EditorRedoButton.IsEnabled = canRedo;
+        if (DynamicUndoButton is not null) DynamicUndoButton.IsEnabled = canUndo;
+        if (DynamicRedoButton is not null) DynamicRedoButton.IsEnabled = canRedo;
+    }
+
+    private void UndoButton_Click(object sender, RoutedEventArgs e) => PerformUndo();
+    private void RedoButton_Click(object sender, RoutedEventArgs e) => PerformRedo();
+
+    private void RecordUndoSnapshot(bool coalesce = true)
+    {
+        if (_applyingHistory || _projectFile is null) return;
+        UnsavedDot.Visibility = Visibility.Visible;
+        var now = Environment.TickCount64;
+        if (coalesce && _undoStack.Count > 0 && now - _lastUndoTick < 450)
+            return;
+        _undoStack.Add((_projectJson, _dynamicJson));
+        if (_undoStack.Count > MaxUndoSteps) _undoStack.RemoveAt(0);
+        _redoStack.Clear();
+        _lastUndoTick = now;
+        UpdateHistoryButtons();
+    }
+
+    private void ApplyHistorySnapshot((string Project, string Dynamic) snapshot, string label)
+    {
+        _applyingHistory = true;
+        try
+        {
+            _projectJson = snapshot.Project;
+            _dynamicJson = snapshot.Dynamic;
+            RefreshLayers();
+            ScheduleRender();
+            RefreshHitTargets();
+            RefreshInspector();
+            if (HasDynamic)
+            {
+                RefreshDynamicCanvasSize();
+                RefreshDynamicInspector(true);
+                ScheduleDynamicRender();
+            }
+            ShowStatus(label);
+        }
+        finally
+        {
+            _applyingHistory = false;
+            UpdateHistoryButtons();
+        }
+    }
+
+    private void PerformUndo()
+    {
+        if (_undoStack.Count == 0) return;
+        var previous = _undoStack[^1];
+        _undoStack.RemoveAt(_undoStack.Count - 1);
+        _redoStack.Add((_projectJson, _dynamicJson));
+        if (_redoStack.Count > MaxUndoSteps) _redoStack.RemoveAt(0);
+        ApplyHistorySnapshot(previous, "Undo");
+    }
+
+    private void PerformRedo()
+    {
+        if (_redoStack.Count == 0) return;
+        var next = _redoStack[^1];
+        _redoStack.RemoveAt(_redoStack.Count - 1);
+        _undoStack.Add((_projectJson, _dynamicJson));
+        if (_undoStack.Count > MaxUndoSteps) _undoStack.RemoveAt(0);
+        ApplyHistorySnapshot(next, "Redo");
+    }
+
+    private bool IsTextInputFocused()
+    {
+        var focused = Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(RootGrid.XamlRoot);
+        return focused is TextBox or PasswordBox or RichEditBox or NumberBox;
+    }
+
+    private void NudgeSelectedWidget(int dx, int dy)
+    {
+        if (_currentView == "editor" && _selectedLayerId is not null)
+        {
+            var element = FindElement(_selectedLayerId);
+            if (element is null) return;
+            var x = element.Value.GetProperty("x").GetInt32() + dx;
+            var y = element.Value.GetProperty("y").GetInt32() + dy;
+            var patch = JsonSerializer.Serialize(new { x, y });
+            var updated = RustNative.SetElement(_projectJson, _selectedLayerId, patch, out var error);
+            if (updated is not null) ApplyProject(updated);
+            else if (error is not null) ShowStatus(error, InfoBarSeverity.Error);
+        }
+        else if (_currentView == "dynamic" && _selectedDynamicId is not null)
+        {
+            var element = FindDynamicSelected();
+            if (element is null) return;
+            var x = element.Value.GetProperty("x").GetInt32() + dx;
+            var y = element.Value.GetProperty("y").GetInt32() + dy;
+            var patch = JsonSerializer.Serialize(new { x, y });
+            var updated = RustNative.DynamicSetElement(_dynamicJson, _selectedDynamicId, patch, out var error);
+            if (updated is not null) ApplyDynamicJson(updated, rebuildList: false);
+            else if (error is not null) ShowStatus(error, InfoBarSeverity.Error);
+        }
+    }
+
+    private void DuplicateSelectedWidget()
+    {
+        if (_currentView == "editor" && _selectedLayerId is not null)
+        {
+            var source = FindElement(_selectedLayerId);
+            if (source is null) return;
+            var data = source.Value;
+            var kind = data.TryGetProperty("type", out var t) && t.ValueKind == JsonValueKind.String
+                ? t.GetString() ?? "" : "";
+            // Only one DYNAMIC widget is allowed per project.
+            if (string.IsNullOrEmpty(kind) || kind == "dynamic") return;
+
+            var added = RustNative.AddElement(_projectJson, kind, out var addError);
+            if (added is null)
+            {
+                if (addError is not null) ShowStatus(addError, InfoBarSeverity.Error);
+                return;
+            }
+            var patchObj = new JsonObject
+            {
+                ["x"] = (data.TryGetProperty("x", out var xv) ? xv.GetInt32() : 0) + 12,
+                ["y"] = (data.TryGetProperty("y", out var yv) ? yv.GetInt32() : 0) + 12,
+                ["w"] = data.TryGetProperty("w", out var wv) ? wv.GetUInt32() : 96u,
+                ["h"] = data.TryGetProperty("h", out var hv) ? hv.GetUInt32() : 24u,
+            };
+            if (data.TryGetProperty("props", out var propsEl) && propsEl.ValueKind == JsonValueKind.Object)
+                patchObj["props"] = JsonNode.Parse(propsEl.GetRawText());
+
+            var updated = RustNative.SetElement(added.Value.Project, added.Value.Id,
+                patchObj.ToJsonString(), out var setError);
+            if (updated is null)
+            {
+                if (setError is not null) ShowStatus(setError, InfoBarSeverity.Error);
+                return;
+            }
+            _selectedLayerId = added.Value.Id;
+            _scaleModeId = null;
+            ApplyProject(updated);
+            ShowStatus("Duplicated widget");
+        }
+        else if (_currentView == "dynamic" && _selectedDynamicId is not null)
+        {
+            var source = FindDynamicSelected();
+            if (source is null) return;
+            var data = source.Value;
+            var kind = data.TryGetProperty("kind", out var k) && k.ValueKind == JsonValueKind.String
+                ? k.GetString() ?? "" : "";
+            if (string.IsNullOrEmpty(kind)) return;
+
+            var added = RustNative.DynamicAddElement(_dynamicJson, kind, _dynamicPage, out var addError);
+            if (added is null)
+            {
+                if (addError is not null) ShowStatus(addError, InfoBarSeverity.Error);
+                return;
+            }
+            var patchObj = new JsonObject
+            {
+                ["x"] = (data.TryGetProperty("x", out var xv) ? xv.GetInt32() : 0) + 12,
+                ["y"] = (data.TryGetProperty("y", out var yv) ? yv.GetInt32() : 0) + 12,
+                ["w"] = data.TryGetProperty("w", out var wv) ? wv.GetUInt32() : 96u,
+                ["h"] = data.TryGetProperty("h", out var hv) ? hv.GetUInt32() : 24u,
+            };
+            if (data.TryGetProperty("props", out var propsEl) && propsEl.ValueKind == JsonValueKind.Object)
+                patchObj["props"] = JsonNode.Parse(propsEl.GetRawText());
+
+            var updated = RustNative.DynamicSetElement(added.Value.Json, added.Value.Id,
+                patchObj.ToJsonString(), out var setError);
+            if (updated is null)
+            {
+                if (setError is not null) ShowStatus(setError, InfoBarSeverity.Error);
+                return;
+            }
+            _selectedDynamicId = added.Value.Id;
+            _dynamicScaleModeId = null;
+            ApplyDynamicJson(updated);
+            ShowStatus("Duplicated widget");
+        }
+    }
+
+    private void RootGrid_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (!_initialized || (_currentView != "editor" && _currentView != "dynamic")) return;
+        var ctrl = Microsoft.UI.Input.InputKeyboardSource
+            .GetKeyStateForCurrentThread(Windows.System.VirtualKey.Control)
+            .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+        var shift = Microsoft.UI.Input.InputKeyboardSource
+            .GetKeyStateForCurrentThread(Windows.System.VirtualKey.Shift)
+            .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+
+        if (ctrl && e.Key == Windows.System.VirtualKey.S)
+        {
+            SaveButton_Click(sender, e);
+            e.Handled = true;
+            return;
+        }
+
+        if (IsTextInputFocused()) return;
+
+        if (ctrl && e.Key == Windows.System.VirtualKey.Z)
+        {
+            if (shift) PerformRedo();
+            else PerformUndo();
+            e.Handled = true;
+            return;
+        }
+        if (ctrl && e.Key == Windows.System.VirtualKey.Y)
+        {
+            PerformRedo();
+            e.Handled = true;
+            return;
+        }
+        if (ctrl && e.Key == Windows.System.VirtualKey.D)
+        {
+            DuplicateSelectedWidget();
+            e.Handled = true;
+            return;
+        }
+
+        if (e.Key == Windows.System.VirtualKey.Escape)
+        {
+            if (_currentView == "editor")
+            {
+                if (_scaleModeId is not null)
+                {
+                    _scaleModeId = null;
+                    RefreshLayerFrames();
+                    RefreshInspector();
+                }
+                else
+                {
+                    ClearSelection();
+                }
+                e.Handled = true;
+                return;
+            }
+            if (_currentView == "dynamic")
+            {
+                if (_dynamicScaleModeId is not null)
+                {
+                    _dynamicScaleModeId = null;
+                    RefreshDynamicFrames();
+                }
+                else
+                {
+                    ClearDynamicSelection();
+                }
+                e.Handled = true;
+                return;
+            }
+        }
+
+        if (e.Key == Windows.System.VirtualKey.Delete)
+        {
+            if (_currentView == "editor" && _selectedLayerId is not null)
+            {
+                var id = _selectedLayerId;
+                var dynamicElement = FindDynamicElement();
+                var wasDynamic = dynamicElement?.TryGetProperty("id", out var dynamicId) == true
+                    && dynamicId.ValueKind == JsonValueKind.String
+                    && dynamicId.GetString() == id;
+                var project = RustNative.RemoveElement(_projectJson, id, out var error);
+                if (project is not null)
+                {
+                    _selectedLayerId = null;
+                    _scaleModeId = null;
+                }
+                ApplyLayerProject(project, error, LocalizationService.Get("LayerRemoved"));
+                if (wasDynamic && project is not null) LoadDynamicForProject();
+                e.Handled = true;
+                return;
+            }
+            if (_currentView == "dynamic" && _selectedDynamicId is not null)
+            {
+                RemoveDynamicElement(_selectedDynamicId);
+                e.Handled = true;
+                return;
+            }
+        }
+
+        var step = shift ? 10 : 1;
+        switch (e.Key)
+        {
+            case Windows.System.VirtualKey.Left:
+                NudgeSelectedWidget(-step, 0);
+                e.Handled = true;
+                break;
+            case Windows.System.VirtualKey.Right:
+                NudgeSelectedWidget(step, 0);
+                e.Handled = true;
+                break;
+            case Windows.System.VirtualKey.Up:
+                NudgeSelectedWidget(0, -step);
+                e.Handled = true;
+                break;
+            case Windows.System.VirtualKey.Down:
+                NudgeSelectedWidget(0, step);
+                e.Handled = true;
+                break;
+        }
+    }
+
     private void ApplyProject(string project)
     {
+        if (project != _projectJson) RecordUndoSnapshot();
         _projectJson = project;
         RefreshLayers();
         ScheduleRender();
@@ -1582,7 +2205,9 @@ public sealed partial class MainWindow : Window
         return null;
     }
 
-    private bool HasDynamic => FindDynamicElement() is not null;
+    private bool HasDynamic =>
+        _projectJson.Contains("\"dynamic\"", StringComparison.Ordinal)
+        && FindDynamicElement() is not null;
 
     private bool ProjectIsLandscape()
     {
@@ -1657,6 +2282,7 @@ public sealed partial class MainWindow : Window
 
     private void ApplyDynamicJson(string json, bool rebuildList = true)
     {
+        if (json != _dynamicJson) RecordUndoSnapshot();
         _dynamicJson = json;
         _dynamicInspectorPending |= rebuildList;
         // The runtime copy is refreshed when the tab is left. Pushing it here
@@ -1670,7 +2296,45 @@ public sealed partial class MainWindow : Window
     private void ScheduleDynamicRender()
     {
         if (_currentView != "dynamic") return;
+        _pendingDynamicDragPreview = false;
         if (!_dynamicRenderTimer.IsEnabled) _dynamicRenderTimer.Start();
+    }
+
+    private void ScheduleDynamicDragRender()
+    {
+        if (_currentView != "dynamic") return;
+        _pendingDynamicDragPreview = true;
+        if (!_dynamicRenderTimer.IsEnabled) _dynamicRenderTimer.Start();
+    }
+
+    private string PreviewDynamicJsonWithDrag()
+    {
+        if (_dynamicDrag is null) return _dynamicJson;
+        var node = JsonNode.Parse(_dynamicJson);
+        if (node is not JsonObject root || root["pages"] is not JsonArray pages)
+            return _dynamicJson;
+        foreach (var page in pages)
+        {
+            if (page is not JsonObject pageObj || pageObj["elements"] is not JsonArray elements)
+                continue;
+            foreach (var item in elements)
+            {
+                if (item is not JsonObject el || el["id"]?.ToString() != _dynamicDrag.Id)
+                    continue;
+                el["x"] = _dynamicDrag.X;
+                el["y"] = _dynamicDrag.Y;
+                el["w"] = (uint)Math.Max(1, _dynamicDrag.W);
+                el["h"] = (uint)Math.Max(1, _dynamicDrag.H);
+                var kind = el["kind"]?.ToString() ?? "";
+                if (kind is not ("image" or "linegraph" or "is-live")
+                    && el["props"] is JsonObject props)
+                {
+                    props["size"] = (int)Math.Clamp(Math.Round(_dynamicDrag.Size), 8, 160);
+                }
+                return node.ToJsonString();
+            }
+        }
+        return _dynamicJson;
     }
 
     private void RefreshDynamicStatus()
@@ -1757,9 +2421,10 @@ public sealed partial class MainWindow : Window
         return (dx / Math.Max(0.0001, fx), dy / Math.Max(0.0001, fy));
     }
 
-    private void RefreshDynamicRender()
+    private void RefreshDynamicRender(string? previewDynamicJson = null)
     {
-        if (!HasDynamic || string.IsNullOrEmpty(_dynamicJson)) return;
+        var dynJson = previewDynamicJson ?? _dynamicJson;
+        if (!HasDynamic || string.IsNullOrEmpty(dynJson)) return;
         var (canvasW, canvasH) = DynamicBaseSize();
 
         // The tab shows the full logical canvas at 1:1. Ghost layers reuse the
@@ -1770,13 +2435,13 @@ public sealed partial class MainWindow : Window
             _dynamicBuffer = new byte[canvasW * canvasH * 4];
         var layers = DynamicGhostLayersJson();
         var hasPlaceholders = _projectJson.Contains("\"{")
-            || _dynamicJson.Contains("\"{");
+            || dynJson.Contains("\"{");
         var ok = hasPlaceholders
             ? RustNative.RenderBgraSensorsDynamicEdit(
-                _projectJson, _dynamicJson, _dynamicPage, layers, _assetsDir,
+                _projectJson, dynJson, _dynamicPage, layers, _assetsDir,
                 _dynamicBuffer, out var error)
             : RustNative.RenderBgraDynamicEdit(
-                _projectJson, _dynamicJson, _dynamicPage, layers, _assetsDir,
+                _projectJson, dynJson, _dynamicPage, layers, _assetsDir,
                 _dynamicBuffer, out error);
         if (!ok)
         {
@@ -2344,8 +3009,8 @@ public sealed partial class MainWindow : Window
     private void DynamicHitCanvas_PointerPressed(object sender, PointerRoutedEventArgs e)
     {
         if (!_initialized || sender is not FrameworkElement { Tag: string id }) return;
-        e.Handled = true;
-        SelectDynamicElement(id);
+        // Single press+drag immediately selects and begins moving the element.
+        DynamicOutline_PointerPressed(sender, e);
     }
 
     private void SelectDynamicElement(string id)
@@ -2616,6 +3281,9 @@ public sealed partial class MainWindow : Window
         var (screenX, screenY, screenW, screenH) = DynamicDesignToScreen(
             _dynamicDrag.X, _dynamicDrag.Y, _dynamicDrag.W, _dynamicDrag.H);
         PositionDynamicFrame(screenX, screenY, screenW, screenH);
+        DynamicDragCoordsText.Text =
+            $"X: {_dynamicDrag.X}  Y: {_dynamicDrag.Y}  ·  {_dynamicDrag.W}×{_dynamicDrag.H}";
+        DynamicDragCoordsText.Visibility = Visibility.Visible;
     }
 
     private void DynamicOutline_PointerMoved(object sender, PointerRoutedEventArgs e)
@@ -2654,6 +3322,7 @@ public sealed partial class MainWindow : Window
         _dynamicDrag.H = h;
         _dynamicDrag.Size = size;
         ApplyDynamicDragVisuals();
+        ScheduleDynamicDragRender();
         e.Handled = true;
     }
 
@@ -2662,19 +3331,31 @@ public sealed partial class MainWindow : Window
         if (_dynamicDrag is null) return;
         var drag = _dynamicDrag;
         _dynamicDrag = null;
+        DynamicDragCoordsText.Visibility = Visibility.Collapsed;
         ClearDynamicGuides();
         DynamicOutlineCanvas.ReleasePointerCapture(e.Pointer);
         if (drag.X == drag.StartX && drag.Y == drag.StartY
             && drag.W == drag.StartW && drag.H == drag.StartH
             && Math.Abs(drag.Size - drag.StartSize) < 0.01) return;
-        var patch = JsonSerializer.Serialize(new
-        {
-            x = drag.X,
-            y = drag.Y,
-            w = (uint)Math.Max(1, drag.W),
-            h = (uint)Math.Max(1, drag.H),
-            props = new { size = (int)Math.Clamp(Math.Round(drag.Size), 8, 160) },
-        });
+        var selectedKind = FindDynamicSelected() is { } sel
+            && sel.TryGetProperty("kind", out var k) && k.ValueKind == JsonValueKind.String
+                ? k.GetString() ?? "" : "";
+        var patch = selectedKind is "image" or "linegraph" or "is-live"
+            ? JsonSerializer.Serialize(new
+            {
+                x = drag.X,
+                y = drag.Y,
+                w = (uint)Math.Max(1, drag.W),
+                h = (uint)Math.Max(1, drag.H),
+            })
+            : JsonSerializer.Serialize(new
+            {
+                x = drag.X,
+                y = drag.Y,
+                w = (uint)Math.Max(1, drag.W),
+                h = (uint)Math.Max(1, drag.H),
+                props = new { size = (int)Math.Clamp(Math.Round(drag.Size), 8, 160) },
+            });
         var json = RustNative.DynamicSetElement(_dynamicJson, drag.Id, patch, out var error);
         if (json is null)
         {
@@ -3039,7 +3720,16 @@ public sealed partial class MainWindow : Window
         // The editor preview is only visible in the Editor view. Repainting it
         // while the DYNAMIC tab is open doubles the renderer cost per edit.
         if (_currentView != "editor") return;
+        _pendingDragPreview = false;
         _pendingPreviewJson = previewJson;
+        if (!_renderTimer.IsEnabled) _renderTimer.Start();
+    }
+
+    private void ScheduleDragRender()
+    {
+        if (_currentView != "editor") return;
+        _pendingDragPreview = true;
+        _pendingPreviewJson = null;
         if (!_renderTimer.IsEnabled) _renderTimer.Start();
     }
 
@@ -3727,13 +4417,16 @@ public sealed partial class MainWindow : Window
         _drag.H = h;
         _drag.Size = size;
         ApplyDragVisuals();
-        ScheduleRender(PreviewJsonWithDrag());
+        ScheduleDragRender();
         e.Handled = true;
     }
 
     private void ApplyDragVisuals()
     {
         if (_drag is null) return;
+        EditorDragCoordsText.Text =
+            $"X: {_drag.X}  Y: {_drag.Y}  ·  {_drag.W}×{_drag.H}";
+        EditorDragCoordsText.Visibility = Visibility.Visible;
         if (_dragFrame is not null)
         {
             _dragFrame.Width = _drag.W;
@@ -3757,6 +4450,7 @@ public sealed partial class MainWindow : Window
         if (_drag is null) return;
         var drag = _drag;
         _drag = null;
+        EditorDragCoordsText.Visibility = Visibility.Collapsed;
         ClearGuides();
         RustNative.RuntimeSetEditing(false, out _);
         EditorOutlineCanvas.ReleasePointerCapture(e.Pointer);
@@ -4334,6 +5028,11 @@ public sealed partial class MainWindow : Window
                 Name = font.Family, File = font.File,
             }));
             WidgetFontCombo.ItemsSource = _fontChoices;
+            if (_initialized)
+            {
+                StreamerSettings.RefreshFonts();
+                DynamicStreamerSettings.RefreshFonts();
+            }
             FontsGrid.ItemsSource = fonts.Select(font => new FontAssetView
             {
                 File = font.File,
@@ -4343,6 +5042,8 @@ public sealed partial class MainWindow : Window
                 BadgeText = LocalizationService.Get("DefaultFontBadge"),
                 RemoveText = LocalizationService.Get("RemoveFont"),
             }).ToList();
+            FontsCountText.Text = fonts.Count.ToString(CultureInfo.InvariantCulture);
+            FontsCountBadge.Visibility = fonts.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         }
         catch (Exception exception)
         {
@@ -4401,10 +5102,14 @@ public sealed partial class MainWindow : Window
         if (_initialized) DynamicChartSensorCombo.ItemsSource = _chartSensors;
     }
 
+    private int _imagesThumbVersion;
+
     private void LoadImages()
     {
+        var loadVersion = ++_imagesThumbVersion;
         var loading = _loadingInspector;
         _loadingInspector = true;
+        List<ImageAssetView> imageViews = new();
         try
         {
             var images = RustNative.ImagesList(out var error);
@@ -4415,13 +5120,19 @@ public sealed partial class MainWindow : Window
             // The DYNAMIC inspector reuses the same image store.
             if (_initialized)
                 DynamicImageFileCombo.ItemsSource = _images.Select(image => image.File).ToList();
-            ImagesGrid.ItemsSource = _images.Select(image => new ImageAssetView
+            imageViews = _images.Select(image => new ImageAssetView
             {
                 File = image.File,
-                Size = $"{image.Width} x {image.Height}",
+                Size = $"{image.Width} × {image.Height}",
                 RemoveText = LocalizationService.Get("RemoveImage"),
             }).ToList();
-            ImagesEmptyText.Visibility = _images.Count == 0
+            ImagesGrid.ItemsSource = imageViews;
+            ImagesEmptyState.Visibility = _images.Count == 0
+                ? Visibility.Visible : Visibility.Collapsed;
+            ImagesGrid.Visibility = _images.Count == 0
+                ? Visibility.Collapsed : Visibility.Visible;
+            ImagesCountText.Text = _images.Count.ToString(CultureInfo.InvariantCulture);
+            ImagesCountBadge.Visibility = _images.Count > 0
                 ? Visibility.Visible : Visibility.Collapsed;
         }
         catch (Exception exception)
@@ -4432,6 +5143,32 @@ public sealed partial class MainWindow : Window
         {
             _loadingInspector = loading;
             if (_initialized && _projectFile is not null) RefreshInspector();
+        }
+
+        if (imageViews.Count > 0) LoadImageThumbnailsAsync(imageViews, loadVersion);
+    }
+
+    private async void LoadImageThumbnailsAsync(List<ImageAssetView> views, int loadVersion)
+    {
+        var imagesDir = Path.Combine(_assetsDir, "Images");
+        foreach (var item in views)
+        {
+            if (loadVersion != _imagesThumbVersion) return;
+            var fullPath = Path.Combine(imagesDir, item.File);
+            if (!File.Exists(fullPath)) continue;
+            try
+            {
+                var file = await StorageFile.GetFileFromPathAsync(fullPath);
+                using var stream = await file.OpenAsync(FileAccessMode.Read);
+                var bitmap = new BitmapImage { DecodePixelWidth = 240 };
+                await bitmap.SetSourceAsync(stream);
+                if (loadVersion != _imagesThumbVersion) return;
+                item.Thumbnail = bitmap;
+            }
+            catch
+            {
+                // A broken image must never break the Assets gallery.
+            }
         }
     }
 
@@ -4611,25 +5348,25 @@ public sealed partial class MainWindow : Window
 
     private void AssetGrid_SizeChanged(object sender, SizeChangedEventArgs e)
     {
-        // At most three tiles in one row, then wrap down.
         if (sender is GridView grid && e.NewSize.Width > 0
             && grid.ItemsPanelRoot is ItemsWrapGrid panel)
         {
-            var tile = Math.Max(120, (e.NewSize.Width - 24) / 3);
-            panel.ItemWidth = Math.Min(tile, Math.Max(120, e.NewSize.Width - 16));
-            panel.ItemHeight = 110;
+            var cols = e.NewSize.Width >= 700 ? 3 : e.NewSize.Width >= 440 ? 2 : 1;
+            panel.MaximumRowsOrColumns = cols;
+            panel.ItemWidth = Math.Floor(e.NewSize.Width / cols);
+            panel.ItemHeight = ReferenceEquals(grid, ImagesGrid) ? 184 : 114;
         }
     }
 
     private void ProjectGrid_SizeChanged(object sender, SizeChangedEventArgs e)
     {
-        // Larger tiles leave room for the future landscape/portrait preview.png.
         if (sender is GridView grid && e.NewSize.Width > 0
             && grid.ItemsPanelRoot is ItemsWrapGrid panel)
         {
-            var tile = Math.Max(200, (e.NewSize.Width - 24) / 3);
-            panel.ItemWidth = Math.Min(tile, Math.Max(200, e.NewSize.Width - 16));
-            panel.ItemHeight = 270;
+            var cols = e.NewSize.Width >= 720 ? 3 : e.NewSize.Width >= 460 ? 2 : 1;
+            panel.MaximumRowsOrColumns = cols;
+            panel.ItemWidth = Math.Floor(e.NewSize.Width / cols);
+            panel.ItemHeight = 278;
         }
     }
 
@@ -4646,6 +5383,9 @@ public sealed partial class MainWindow : Window
         if (!_initialized || LanguageCombo.SelectedItem is not StringCatalog catalog) return;
         LocalizationService.SetLanguage(catalog.Code);
         ApplyLocalizedRuntimeTexts();
+        StreamerSettings.RefreshLocalization();
+        DynamicStreamerSettings.RefreshLocalization();
+        RefreshProjectGallery();
         if (_projectFile is not null) RefreshLayers();
     }
 
@@ -4668,14 +5408,16 @@ public sealed partial class MainWindow : Window
         LanguageCombo.ItemsSource = LocalizationService.Languages;
         LanguageCombo.SelectedItem = LocalizationService.Current;
         ApplyLocalizedRuntimeTexts();
+        StreamerSettings.RefreshLocalization();
+        DynamicStreamerSettings.RefreshLocalization();
         if (_projectFile is not null) RefreshLayers();
         ShowStatus($"Reloaded {LocalizationService.Languages.Count} language(s).");
     }
 
-    private void StartWithWindowsCheck_Click(object sender, RoutedEventArgs e)
+    private void StartWithWindowsToggle_Toggled(object sender, RoutedEventArgs e)
     {
         if (!_initialized) return;
-        AppSettingsStore.SetStartWithWindows(StartWithWindowsCheck.IsChecked == true);
+        AppSettingsStore.SetStartWithWindows(StartWithWindowsToggle.IsOn);
     }
 
     private void InstallAutostart_Click(object sender, RoutedEventArgs e)
@@ -4691,10 +5433,10 @@ public sealed partial class MainWindow : Window
         ShowStatus(LocalizationService.Get("AutostartInstalling"));
     }
 
-    private void BacklightOffCheck_Click(object sender, RoutedEventArgs e)
+    private void BacklightOffToggle_Toggled(object sender, RoutedEventArgs e)
     {
         if (!_initialized) return;
-        AppSettingsStore.SetBacklightOffOnExit(BacklightOffCheck.IsChecked == true);
+        AppSettingsStore.SetBacklightOffOnExit(BacklightOffToggle.IsOn);
     }
 
     private void LiveIntervalCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -4742,9 +5484,9 @@ public sealed partial class MainWindow : Window
         {
             using var document = JsonDocument.Parse(raw);
             var root = document.RootElement;
-            ApplyPlatformStatus(root, "twitch", TwitchStatusText,
+            ApplyPlatformStatus(root, "twitch", TwitchStatusText, TwitchHeaderDot,
                 "TwitchStatusNotConfigured", "TwitchStatusOk", "TwitchStatusError");
-            ApplyPlatformStatus(root, "kick", KickStatusText,
+            ApplyPlatformStatus(root, "kick", KickStatusText, KickHeaderDot,
                 "KickStatusNotConfigured", "KickStatusOk", "KickStatusError");
         }
         catch (Exception exception)
@@ -4755,12 +5497,14 @@ public sealed partial class MainWindow : Window
     }
 
     private static void ApplyPlatformStatus(JsonElement root, string platform, TextBlock statusText,
+        Microsoft.UI.Xaml.Shapes.Ellipse headerDot,
         string notConfiguredKey, string okKey, string errorKey)
     {
         if (!root.TryGetProperty(platform, out var section)
             || section.ValueKind != JsonValueKind.Object)
         {
             statusText.Text = "";
+            headerDot.Fill = StatusDotDisconnected;
             return;
         }
         var configured = section.TryGetProperty("configured", out var value)
@@ -4769,6 +5513,9 @@ public sealed partial class MainWindow : Window
             && list.ValueKind == JsonValueKind.Array ? list.GetArrayLength() : 0;
         var lastError = section.TryGetProperty("last_error", out var failure)
             && failure.ValueKind == JsonValueKind.String ? failure.GetString() : null;
+        headerDot.Fill = !configured
+            ? StatusDotDisconnected
+            : lastError is { Length: > 0 } ? StatusDotPaused : StatusDotLive;
         statusText.Text = !configured
             ? LocalizationService.Get(notConfiguredKey)
             : lastError is { Length: > 0 }

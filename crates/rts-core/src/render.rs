@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Mutex, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::SystemTime;
 
 use ab_glyph::{point, Font, FontArc, Glyph, PxScale, ScaleFont};
@@ -82,13 +82,18 @@ pub fn text_frame_size(
 /// of the panel when the enclosure is held in landscape (USB connector on the
 /// left): logical `(u, v)` maps to native `(v, 479 - u)`.
 pub fn rotate_to_native(frame: &RenderResult) -> Result<Vec<u16>, String> {
-    let width = frame.width as usize;
-    let height = frame.height as usize;
+    rotate_rgb565_to_native(&frame.rgb565, frame.width, frame.height)
+}
+
+/// Converts a logical RGB565 slice into the panel's native 320x480 layout.
+pub fn rotate_rgb565_to_native(rgb565: &[u16], width: u32, height: u32) -> Result<Vec<u16>, String> {
+    let width = width as usize;
+    let height = height as usize;
     let native_width = DISPLAY_WIDTH as usize;
     let native_height = DISPLAY_HEIGHT as usize;
 
     if width == native_width && height == native_height {
-        return Ok(frame.rgb565.clone());
+        return Ok(rgb565.to_vec());
     }
     if width != native_height || height != native_width {
         return Err(format!("unsupported logical frame size {width}x{height}"));
@@ -96,11 +101,11 @@ pub fn rotate_to_native(frame: &RenderResult) -> Result<Vec<u16>, String> {
 
     let mut native = vec![0u16; native_width * native_height];
     for v in 0..height {
+        let row_offset = v * width;
         for u in 0..width {
-            let pixel = frame.rgb565[v * width + u];
-            let x = v;
+            let pixel = rgb565[row_offset + u];
             let y = native_height - 1 - u;
-            native[y * native_width + x] = pixel;
+            native[y * native_width + v] = pixel;
         }
     }
     Ok(native)
@@ -135,6 +140,12 @@ impl Framebuffer {
     }
 
     pub fn set(&mut self, x: i32, y: i32, color: u16) {
+        if self.opacity >= 1.0 {
+            if x >= 0 && y >= 0 && x < self.width as i32 && y < self.height as i32 {
+                self.pixels[y as usize * self.width + x as usize] = color;
+            }
+            return;
+        }
         self.blend(x, y, color, 1.0);
     }
 
@@ -153,19 +164,39 @@ impl Framebuffer {
             return;
         }
         let index = y as usize * self.width + x as usize;
-        let old = self.pixels[index];
-        let mix = |shift: u16, mask: u16| -> u16 {
-            let a = ((old >> shift) & mask) as f32;
-            let b = ((color >> shift) & mask) as f32;
-            (a + (b - a) * coverage).round() as u16
-        };
-        self.pixels[index] = (mix(11, 31) << 11) | (mix(5, 63) << 5) | mix(0, 31);
+        if coverage >= 0.999 {
+            self.pixels[index] = color;
+            return;
+        }
+        // Fixed-point 0..=256 blend avoids per-pixel float divisions and round().
+        let alpha = (coverage * 256.0 + 0.5) as u32;
+        let inv = 256 - alpha;
+        let old = self.pixels[index] as u32;
+        let fg = color as u32;
+        let r = (((old >> 11) & 31) * inv + ((fg >> 11) & 31) * alpha + 128) >> 8;
+        let g = (((old >> 5) & 63) * inv + ((fg >> 5) & 63) * alpha + 128) >> 8;
+        let b = ((old & 31) * inv + (fg & 31) * alpha + 128) >> 8;
+        self.pixels[index] = ((r << 11) | (g << 5) | b) as u16;
     }
 
     pub fn fill_rect(&mut self, x: i32, y: i32, w: u32, h: u32, color: u16) {
-        for py in y..y + h as i32 {
-            for px in x..x + w as i32 {
-                self.set(px, py, color);
+        let x0 = x.max(0).min(self.width as i32) as usize;
+        let y0 = y.max(0).min(self.height as i32) as usize;
+        let x1 = (x + w as i32).max(0).min(self.width as i32) as usize;
+        let y1 = (y + h as i32).max(0).min(self.height as i32) as usize;
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        if self.opacity >= 1.0 {
+            for py in y0..y1 {
+                let row = py * self.width;
+                self.pixels[row + x0..row + x1].fill(color);
+            }
+            return;
+        }
+        for py in y0..y1 {
+            for px in x0..x1 {
+                self.blend(px as i32, py as i32, color, 1.0);
             }
         }
     }
@@ -277,12 +308,15 @@ impl Framebuffer {
     }
 
     pub fn to_bgra(&self) -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(self.pixels.len() * 4);
-        for &pixel in &self.pixels {
-            let red = (((pixel >> 11) & 31) * 255 / 31) as u8;
-            let green = (((pixel >> 5) & 63) * 255 / 63) as u8;
-            let blue = ((pixel & 31) * 255 / 31) as u8;
-            bytes.extend_from_slice(&[blue, green, red, 255]);
+        let mut bytes = vec![0u8; self.pixels.len() * 4];
+        for (pixel, out) in self.pixels.iter().zip(bytes.chunks_exact_mut(4)) {
+            let r5 = (pixel >> 11) & 31;
+            let g6 = (pixel >> 5) & 63;
+            let b5 = pixel & 31;
+            out[0] = ((b5 << 3) | (b5 >> 2)) as u8;
+            out[1] = ((g6 << 2) | (g6 >> 4)) as u8;
+            out[2] = ((r5 << 3) | (r5 >> 2)) as u8;
+            out[3] = 255;
         }
         bytes
     }
@@ -318,6 +352,77 @@ fn font_path(assets_dir: &str, name: &str) -> std::path::PathBuf {
 /// parsed fonts by path and modification time, so dropping a new font in the
 /// store still takes effect immediately.
 static FONT_CACHE: OnceLock<RwLock<HashMap<String, (SystemTime, FontArc)>>> = OnceLock::new();
+
+/// Bounded caches for decoded and resized widget images. Keyed by path and
+/// modification time so replacing a file in `Images/` takes effect immediately,
+/// while normal editor gestures and runtime ticks avoid disk I/O and decoding.
+const MAX_DECODED_IMAGES: usize = 16;
+const MAX_RESIZED_IMAGES: usize = 32;
+
+type ResizedKey = (String, SystemTime, u32, u32);
+static IMAGE_CACHE: OnceLock<Mutex<HashMap<String, (SystemTime, Arc<image::DynamicImage>)>>> =
+    OnceLock::new();
+static RESIZED_IMAGE_CACHE: OnceLock<Mutex<HashMap<ResizedKey, Arc<image::RgbaImage>>>> =
+    OnceLock::new();
+
+fn cached_image_dims_and_resized(
+    path: &Path,
+    frame_w: u32,
+    frame_h: u32,
+    fit: &str,
+) -> Option<(i32, i32, Arc<image::RgbaImage>)> {
+    let key = path.to_string_lossy().into_owned();
+    let modified = fs::metadata(path).and_then(|meta| meta.modified()).ok()?;
+
+    let decoded = {
+        let cache = IMAGE_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+        let mut guard = cache.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some((stored, img)) = guard.get(&key) {
+            if *stored == modified {
+                Arc::clone(img)
+            } else {
+                let loaded = Arc::new(image::open(path).ok()?);
+                guard.insert(key.clone(), (modified, Arc::clone(&loaded)));
+                loaded
+            }
+        } else {
+            drop(guard);
+            let loaded = Arc::new(image::open(path).ok()?);
+            let mut guard = cache.lock().unwrap_or_else(|p| p.into_inner());
+            if guard.len() >= MAX_DECODED_IMAGES {
+                if let Some(evict) = guard.keys().next().cloned() {
+                    guard.remove(&evict);
+                }
+            }
+            guard.insert(key.clone(), (modified, Arc::clone(&loaded)));
+            loaded
+        }
+    };
+
+    let (ox, oy, iw, ih) = image_rect(decoded.width(), decoded.height(), frame_w, frame_h, fit);
+    let rkey = (key, modified, iw, ih);
+    let rcache = RESIZED_IMAGE_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    {
+        let guard = rcache.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(img) = guard.get(&rkey) {
+            return Some((ox, oy, Arc::clone(img)));
+        }
+    }
+
+    let resized = Arc::new(
+        decoded
+            .resize_exact(iw, ih, image::imageops::FilterType::Triangle)
+            .to_rgba8(),
+    );
+    let mut guard = rcache.lock().unwrap_or_else(|p| p.into_inner());
+    if guard.len() >= MAX_RESIZED_IMAGES {
+        if let Some(evict) = guard.keys().next().cloned() {
+            guard.remove(&evict);
+        }
+    }
+    guard.insert(rkey, Arc::clone(&resized));
+    Some((ox, oy, resized))
+}
 
 fn cached_font(path: &Path) -> Result<FontArc, String> {
     let key = path.to_string_lossy().into_owned();
@@ -409,11 +514,16 @@ fn expand_datetime_spec(spec: &str) -> String {
         .replace("DD", "%d")
 }
 
-/// Replaces `{time:...}` and `{date:...}` with the current local time/date
-/// formatted by the supplied pattern, e.g. `{time:hh:mm:ss}`. Unknown
-/// placeholders are passed through unchanged.
-fn resolve_datetime_placeholders(text: &str, now: &DateTime<Local>) -> String {
-    let mut result = String::new();
+fn resolve_text_inner(
+    text: &str,
+    snapshot: Option<&SensorSnapshot>,
+    fixed_now: Option<&DateTime<Local>>,
+) -> String {
+    if !text.contains('{') {
+        return text.to_owned();
+    }
+    let mut now: Option<DateTime<Local>> = fixed_now.copied();
+    let mut result = String::with_capacity(text.len() + 16);
     let mut rest = text;
     while let Some(start) = rest.find('{') {
         let (before, after_brace) = rest.split_at(start);
@@ -425,11 +535,16 @@ fn resolve_datetime_placeholders(text: &str, now: &DateTime<Local>) -> String {
                 if id == "time" || id == "date" {
                     let pattern = expand_datetime_spec(spec);
                     if pattern.contains('%') {
-                        result.push_str(&now.format(&pattern).to_string());
+                        let current = *now.get_or_insert_with(Local::now);
+                        result.push_str(&current.format(&pattern).to_string());
                         rest = &after[end + 1..];
                         continue;
                     }
                 }
+            } else if let Some(value) = snapshot.and_then(|snap| snap.values.get(inner)) {
+                result.push_str(&value.display);
+                rest = &after[end + 1..];
+                continue;
             }
         }
         result.push('{');
@@ -439,17 +554,13 @@ fn resolve_datetime_placeholders(text: &str, now: &DateTime<Local>) -> String {
     result
 }
 
+#[cfg(test)]
+fn resolve_datetime_placeholders(text: &str, now: &DateTime<Local>) -> String {
+    resolve_text_inner(text, None, Some(now))
+}
+
 pub fn resolve_text(text: &str, snapshot: Option<&SensorSnapshot>) -> String {
-    // Time/date formats resolve even without a sensor snapshot, so the plain
-    // renderer and the editor preview agree.
-    let mut result = resolve_datetime_placeholders(text, &Local::now());
-    let Some(snapshot) = snapshot else {
-        return result;
-    };
-    for (id, value) in &snapshot.values {
-        result = result.replace(&format!("{{{id}}}"), &value.display);
-    }
-    result
+    resolve_text_inner(text, snapshot, None)
 }
 
 /// Anti-aliased coverage of a filled disc of `radius` at `distance` from the
@@ -490,35 +601,39 @@ fn draw_streamer_circle(
             diameter,
             image::imageops::FilterType::Triangle,
         );
+        let max_dist_sq = (radius + 0.5) * (radius + 0.5);
+        let dim_scale = (1.0 - dim.clamp(0.0, 1.0)).max(0.0);
         for py in 0..diameter as i32 {
+            let dy = (py - radius_px) as f32;
+            let dy_sq = dy * dy;
             for px in 0..diameter as i32 {
                 let dx = (px - radius_px) as f32;
-                let dy = (py - radius_px) as f32;
-                let coverage = disc_coverage((dx * dx + dy * dy).sqrt(), radius);
+                let dist_sq = dx * dx + dy_sq;
+                if dist_sq >= max_dist_sq {
+                    continue;
+                }
+                let coverage = disc_coverage(dist_sq.sqrt(), radius);
                 if coverage <= 0.0 {
                     continue;
                 }
                 let pixel = resized.get_pixel(px as u32, py as u32);
                 let alpha = (pixel[3] as f32 / 255.0) * coverage;
                 if alpha > 0.0 {
-                    let color = rgb565(pixel[0], pixel[1], pixel[2]);
+                    let color = if dim > 0.0 {
+                        rgb565(
+                            (pixel[0] as f32 * dim_scale) as u8,
+                            (pixel[1] as f32 * dim_scale) as u8,
+                            (pixel[2] as f32 * dim_scale) as u8,
+                        )
+                    } else {
+                        rgb565(pixel[0], pixel[1], pixel[2])
+                    };
                     frame.blend(
                         center_x + px - radius_px,
                         center_y + py - radius_px,
                         color,
                         alpha,
                     );
-                }
-            }
-        }
-        if dim > 0.0 {
-            for py in -radius_px..=radius_px {
-                for px in -radius_px..=radius_px {
-                    let distance = ((px * px + py * py) as f32).sqrt();
-                    let coverage = disc_coverage(distance, radius);
-                    if coverage > 0.0 {
-                        frame.blend(center_x + px, center_y + py, 0, dim * coverage);
-                    }
                 }
             }
         }
@@ -549,11 +664,20 @@ fn draw_streamer_circle(
     }
 
     if ring_color != 0 && ring_width > 0.0 {
+        let ring_r = radius + ring_width / 2.0;
+        let outer_limit = ring_r + 0.5;
+        let inner_limit = (ring_r - ring_width - 0.5).max(0.0);
+        let outer_sq = outer_limit * outer_limit;
+        let inner_sq = inner_limit * inner_limit;
         let outer = radius_px + ring_width.ceil() as i32 + 1;
         for py in -outer..=outer {
+            let py_sq = (py * py) as f32;
             for px in -outer..=outer {
-                let distance = ((px * px + py * py) as f32).sqrt();
-                let coverage = ring_coverage(distance, radius + ring_width / 2.0, ring_width);
+                let dist_sq = (px * px) as f32 + py_sq;
+                if dist_sq > outer_sq || dist_sq < inner_sq {
+                    continue;
+                }
+                let coverage = ring_coverage(dist_sq.sqrt(), ring_r, ring_width);
                 if coverage > 0.0 {
                     frame.blend(center_x + px, center_y + py, ring_color, coverage);
                 }
@@ -587,9 +711,17 @@ fn draw_notifications(
     fonts: &mut HashMap<String, FontArc>,
 ) {
     let entries = crate::project::streamer_entries(props);
-    let chosen = entries
-        .iter()
-        .find(|entry| presence.is_some_and(|data| data.is_live(entry.platform, &entry.login)))
+    let active = presence.and_then(|data| data.active_alert.as_ref());
+    let chosen = active
+        .and_then(|target| {
+            let target_key = target.key();
+            entries.iter().find(|entry| entry.key() == target_key)
+        })
+        .or_else(|| {
+            entries
+                .iter()
+                .find(|entry| presence.is_some_and(|data| data.is_live(entry.platform, &entry.login)))
+        })
         .or_else(|| entries.first());
     let login = chosen
         .map(|entry| entry.login.clone())
@@ -814,28 +946,26 @@ fn draw_element(
             let name = prop_str(props, "path", "");
             if !name.is_empty() {
                 let path = Path::new(assets_dir).join("Images").join(name);
-                if let Ok(image) = image::open(&path) {
-                    let fit = prop_str(props, "fit", "contain");
+                let fit = prop_str(props, "fit", "contain");
+                if let Some((ox, oy, resized)) = cached_image_dims_and_resized(&path, w, h, &fit) {
                     let widget_alpha = prop_u32(props, "alpha", 255).min(255);
-                    let (ox, oy, iw, ih) = image_rect(
-                        image.width(), image.height(), w, h, &fit,
-                    );
-                    let resized = image.resize_exact(
-                        iw, ih, image::imageops::FilterType::Triangle,
-                    ).to_rgba8();
+                    let widget_alpha_f = widget_alpha as f32 / 255.0;
                     for (px, py, pixel) in resized.enumerate_pixels() {
                         // The PNG's own alpha and the widget opacity both
                         // apply. Zero coverage leaves lower layers intact.
-                        let coverage = (pixel[3] as f32 / 255.0)
-                            * (widget_alpha as f32 / 255.0);
-                        if coverage <= 0.0 { continue; }
+                        if pixel[3] == 0 {
+                            continue;
+                        }
                         let target_x = x + ox + px as i32;
                         let target_y = y + oy + py as i32;
                         let color = rgb565(pixel[0], pixel[1], pixel[2]);
-                        if coverage >= 0.999 {
+                        if pixel[3] == 255 && widget_alpha == 255 {
                             frame.set(target_x, target_y, color);
                         } else {
-                            frame.blend(target_x, target_y, color, coverage);
+                            let coverage = (pixel[3] as f32 / 255.0) * widget_alpha_f;
+                            if coverage > 0.0 {
+                                frame.blend(target_x, target_y, color, coverage);
+                            }
                         }
                     }
                 }
@@ -1075,6 +1205,27 @@ pub fn render_project_with_sensors_dynamic(
     dynamic: Option<(&DynamicConfig, usize)>,
 ) -> Result<RenderResult, String> {
     render_project_with_sensors_dynamic_streamers(project_json, assets_dir, snapshot, dynamic, None)
+}
+
+/// Runtime-only fast path: renders an already-parsed `Project` directly into
+/// RGB565 pixels without allocating or converting a 614 KB BGRA preview buffer.
+pub fn render_project_rgb565_parsed(
+    project: &Project,
+    assets_dir: &str,
+    snapshot: Option<&SensorSnapshot>,
+    dynamic: Option<(&DynamicConfig, usize)>,
+    presence: Option<&PresenceSnapshot>,
+) -> (Vec<u16>, u32, u32) {
+    let background = parse_hex_color(&project.background)
+        .map(|(r, g, b)| rgb565(r, g, b))
+        .unwrap_or_else(|| rgb565(255, 255, 255));
+    let (width, height) = canvas_size(&project.orientation);
+    let mut frame = Framebuffer::new(background, width, height);
+    let mut fonts: HashMap<String, FontArc> = HashMap::new();
+    draw_project_elements(
+        &mut frame, project, assets_dir, snapshot, dynamic, presence, &mut fonts, false,
+    );
+    (frame.pixels, width, height)
 }
 
 /// Runtime variant that also receives the streamer presence snapshot. The
@@ -1466,6 +1617,64 @@ mod tests {
         assert!(painted(0) > 0, "page 1 should draw text");
         assert_eq!(painted(1), 0, "empty page should draw nothing");
         assert!(painted(2) > 0, "page 3 should draw text");
+    }
+
+    #[test]
+    fn notification_renders_the_specific_active_alert_streamer() {
+        let project = r##"{
+            "schema_version": 1, "name": "AlertTarget", "author": "test",
+            "background": "#000000", "orientation": "landscape", "brightness": 80,
+            "elements": [{
+                "id": "n1", "type": "notifications", "x": 0, "y": 0, "w": 480, "h": 160,
+                "z": 0, "visible": true,
+                "props": {
+                    "streamers": [
+                        { "login": "alice", "platform": "twitch" },
+                        { "login": "bob", "platform": "kick" }
+                    ],
+                    "text": "{nickname}",
+                    "size": 24,
+                    "color": "#FFFFFF"
+                }
+            }]
+        }"##;
+        let mut presence = PresenceSnapshot::default();
+        presence.streamers.insert(
+            (Platform::Twitch, "alice".to_owned()),
+            crate::presence::StreamerStatus {
+                platform: Platform::Twitch,
+                login: "alice".to_owned(),
+                display_name: "A".to_owned(),
+                live: true,
+                avatar: None,
+                checked_ms: 1,
+            },
+        );
+        presence.streamers.insert(
+            (Platform::Kick, "bob".to_owned()),
+            crate::presence::StreamerStatus {
+                platform: Platform::Kick,
+                login: "bob".to_owned(),
+                display_name: "BOBBBBBBBBBBB".to_owned(),
+                live: true,
+                avatar: None,
+                checked_ms: 1,
+            },
+        );
+
+        let first_live = render_project_with_sensors_dynamic_streamers(
+            project, &bundled_fonts_dir(), None, None, Some(&presence),
+        )
+        .unwrap();
+        presence.active_alert = Some(StreamerRef::new(Platform::Kick, "bob"));
+        let targeted = render_project_with_sensors_dynamic_streamers(
+            project, &bundled_fonts_dir(), None, None, Some(&presence),
+        )
+        .unwrap();
+        assert_ne!(
+            first_live.rgb565, targeted.rgb565,
+            "active_alert should render bob instead of always picking the first live streamer"
+        );
     }
 
     #[test]
